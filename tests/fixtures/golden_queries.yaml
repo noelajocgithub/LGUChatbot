@@ -1,0 +1,142 @@
+# Golden retrieval regressions (§5.6).
+#
+# A single parameterised test walks this file, so capturing a bad answer found
+# during real use is one YAML entry — not a new test function. That is the whole
+# point: when the operator reports "it answered X wrongly", the fix is a
+# permanent regression case in about a minute.
+#
+# Fields:
+#   query                 what the user asks
+#   as_of                 the date the question is asked as of
+#   temporal_mode         optional router override
+#   expect_top_k_contains reference numbers that must appear in the top k
+#   expect_absent         reference numbers that must NOT appear
+#   expect_retriever      a retriever that must have contributed
+#   top_k                 how many results count as "top" (default 8)
+
+queries:
+  - id: permit_fee_current
+    query: "how much is a business permit"
+    as_of: 2026-03-01
+    expect_top_k_contains: [ORD-2024-08]
+    expect_absent: [ORD-2022-11]        # superseded — must not surface as current
+    expect_answer_mentions_status: false
+
+  - id: repealed_lookup
+    query: "what did ordinance 2022-11 say about market stalls"
+    as_of: 2026-03-01
+    temporal_mode: historical
+    expect_top_k_contains: [ORD-2022-11]
+    expect_answer_mentions_status: true  # must say it is superseded
+
+  # -- Phase 2 additions (GATE 2) ------------------------------------------- #
+
+  - id: exact_reference_wins
+    query: "what does Ordinance No. 2024-08 say"
+    as_of: 2026-03-01
+    expect_top_k_contains: [ORD-2024-08]
+    expect_retriever: reference
+    top_k: 3
+
+  - id: exact_reference_alternate_phrasing
+    query: "Ord. 2024-08 requirements"
+    as_of: 2026-03-01
+    expect_top_k_contains: [ORD-2024-08]
+    expect_retriever: reference
+
+  - id: filipino_language_query
+    query: "ano ang karapatan ng kabataan"
+    as_of: 2026-03-01
+    expect_top_k_contains: [ORD-2024-12]
+    expect_retriever: keyword
+
+  - id: filipino_term_not_mangled
+    # A bare Filipino term must rank its document first. `expect_absent` would
+    # be the wrong assertion here: vector search returns *something* for every
+    # query by construction, so what matters is the ordering, not the presence.
+    query: "kabataan"
+    as_of: 2026-03-01
+    expect_top_k_contains: [ORD-2024-12]
+    expect_retriever: keyword
+    top_k: 1
+
+  - id: rare_proper_noun
+    # Keyword finds what vector is vague about (GATE 2 manual item 2).
+    query: "Bacsanova drainage easement"
+    as_of: 2026-03-01
+    expect_top_k_contains: [ORD-2025-03]
+    expect_retriever: keyword
+
+  - id: misspelled_proper_noun
+    # Trigram fallback: LGU documents carry inconsistent spellings.
+    query: "Baksanova drainage"
+    as_of: 2026-03-01
+    expect_top_k_contains: [ORD-2025-03]
+
+  - id: keyword_does_not_displace_a_correct_vector_result
+    # The GATE 2 regression case named in the spec: adding keyword search must
+    # not make a conceptual question worse than it was in Phase 1.
+    query: "what does it cost to open a food stall"
+    as_of: 2026-03-01
+    expect_top_k_contains: [ORD-2024-08]
+    top_k: 3
+
+  - id: expired_not_returned_as_current
+    query: "market stall fee holiday"
+    as_of: 2026-03-01
+    expect_absent: [ORD-2019-01]
+
+  - id: out_of_corpus_question
+    query: "how many fire trucks does the city operate"
+    as_of: 2026-03-01
+    expect_absent: []
+    expect_no_answer: true
+
+  # -- Phase 3 additions (GATE 3) -------------------------------------------- #
+
+  - id: service_inquiry_returns_a_card
+    query: "how do I apply for a business permit"
+    as_of: 2026-03-01
+    needs_catalog: true
+    expect_catalog_contains: ["New Business Permit"]
+    expect_retriever: catalog
+
+  - id: service_inquiry_names_the_office
+    query: "sanitary permit City Health Office"
+    as_of: 2026-03-01
+    needs_catalog: true
+    expect_catalog_contains: ["Sanitary Permit"]
+
+  - id: lapsed_service_not_offered_as_current
+    # §9.2 step 5 / §9.3: past valid_until must never surface in current mode.
+    query: "covid vaccination certificate reprint"
+    as_of: 2026-03-01
+    needs_catalog: true
+    expect_catalog_absent: ["COVID-19 Certificate Reprint"]
+
+  - id: mixed_service_and_ordinance
+    # GATE 3 item 3: both source classes appear, distinctly labelled.
+    query: "business permit fee"
+    as_of: 2026-03-01
+    needs_catalog: true
+    expect_top_k_contains: [ORD-2024-08]
+    expect_catalog_contains: ["New Business Permit"]
+    expect_both_source_kinds: true
+
+  - id: catalog_is_silent_when_not_asked
+    # The query must not itself be service-shaped. "how much is a business
+    # permit" used to sit here, and it is exactly the question that *should*
+    # reach the catalogue — see how_much_reaches_the_catalogue below.
+    query: "which ordinance sets the business permit fee"
+    as_of: 2026-03-01
+    needs_catalog: false
+    expect_top_k_contains: [ORD-2024-08]
+    expect_no_catalog: true
+
+  - id: how_much_reaches_the_catalogue
+    # The router returned needs_catalog=false for this on the real model. The
+    # phrasing is unambiguous, so the routing layer overrides it.
+    query: "how much is a business permit"
+    as_of: 2026-03-01
+    needs_catalog: false
+    expect_catalog_contains: ["New Business Permit"]

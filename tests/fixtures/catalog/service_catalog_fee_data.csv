@@ -1,0 +1,8 @@
+service_id,service_code,service_name,category,description,fee_usd,currency,turnaround_hours,billing_unit,is_active,effective_date
+SRV-101,DOC-PROC-STD,Standard Document Processing,Administrative Services,"Standard intake, verification, and processing of official documentation.",45.0,USD,24,per document,True,2026-01-01
+SRV-102,DOC-PROC-EXP,Expedited Document Review & Audit,Compliance & Audit,Priority review and automated compliance verification for time-sensitive filings.,125.0,USD,4,per document,True,2026-01-01
+SRV-201,VEC-INGEST-MB,Vector Embedding & Ingestion,Technical Services,"Chunking, vector embedding generation, and database indexing for large text sources.",85.5,USD,12,per 10MB,True,2026-02-15
+SRV-202,RERANK-EVAL,Reranker Model Evaluation,Technical Services,Custom query relevance evaluation and cross-encoder score recalibration.,210.0,USD,8,per batch,True,2026-02-15
+SRV-301,ARC-STOR-ANN,Encrypted Archival Storage,Storage & Retention,Long-term cold storage with automated retention policies and audit logging.,15.0,USD,48,per GB / year,True,2026-01-01
+SRV-302,ARC-RETR-REQ,On-Demand Catalog Retrieval,Storage & Retention,Decryption and fast retrieval of archived records from secure cold storage.,35.0,USD,2,per request,False,2025-06-01
+SRV-401,SYS-CONF-AUD,System Configuration & Guardrails Audit,Security & Auth,"Evaluation of environment variables, admin auth guards, and route permissions.",350.0,USD,48,per audit,True,2026-03-01

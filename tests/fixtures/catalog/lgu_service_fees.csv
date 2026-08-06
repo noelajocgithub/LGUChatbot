@@ -1,0 +1,23 @@
+service_code,fee_code,fee_name,fee_type,amount_php,unit,legal_basis,effective_date,remarks
+SVC-001,FEE-001,Mayor's permit fee,base,1200.00,per year,6796-2022,2023-01-01,
+SVC-001,FEE-002,Business plate and sticker,processing,180.00,per plate,6796-2022,2023-01-01,
+SVC-001,FEE-003,Zoning clearance fee,processing,300.00,per application,7223-2025,2025-03-26,
+SVC-002,FEE-004,Renewal fee,base,900.00,per year,6796-2022,2023-01-01,
+SVC-002,FEE-005,Late renewal surcharge,surcharge,225.00,per month,6796-2022,2023-01-01,"25% of the renewal fee, charged per month of delay"
+SVC-003,FEE-006,Sanitary permit fee,base,350.00,per year,7095-2024,2024-04-10,
+SVC-004,FEE-007,Health certificate fee,base,120.00,"per person, per year",7095-2024,2024-04-10,
+SVC-004,FEE-008,Laboratory examination fee,processing,250.00,per person,7095-2024,2024-04-10,
+SVC-005,FEE-009,Building permit base fee,base,500.00,per application,7038-2023,2023-11-29,
+SVC-005,FEE-010,Floor area assessment,base,12.50,per sq m,7038-2023,2023-11-29,Residential rate; commercial rates are higher
+SVC-005,FEE-011,Plan review fee,processing,350.00,per application,7038-2023,2023-11-29,
+SVC-006,FEE-012,Occupancy permit fee,base,500.00,per application,7038-2023,2023-11-29,
+SVC-007,FEE-013,Meat establishment registration fee,base,1500.00,per year,6815-2023,2023-02-03,
+SVC-007,FEE-014,Ante-mortem inspection,processing,45.00,"per head, cattle",6815-2023,2023-02-03,
+SVC-007,FEE-015,Post-mortem inspection,processing,60.00,"per head, cattle",6815-2023,2023-02-03,
+SVC-008,FEE-016,Franchise fee (MTOP),base,600.00,per year,7121-2024,2024-07-03,
+SVC-008,FEE-017,Tricycle sticker,processing,80.00,per unit,7121-2024,2024-07-03,
+SVC-008,FEE-018,Late franchise renewal penalty,penalty,150.00,per year,7121-2024,2024-07-03,
+SVC-009,FEE-019,Certified copy fee,base,150.00,per copy,6796-2022,2023-01-01,
+SVC-009,FEE-020,Documentary stamp,processing,50.00,per copy,6796-2022,2023-01-01,
+SVC-014,FEE-021,Hauler accreditation fee,base,2500.00,per year,7192-2024,2024-12-21,
+SVC-014,FEE-022,Per-vehicle accreditation,processing,400.00,per vehicle,7192-2024,2024-12-21,

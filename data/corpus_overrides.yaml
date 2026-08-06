@@ -1,0 +1,31 @@
+# Corrections applied to VLM pipeline output at ingest time.
+#
+# The source corpus in ~/Downloads is never mutated. Patching here instead means
+# a re-export from the VLM pipeline cannot silently undo a correction, the fix
+# stays visible in review, and `validate_corpus.py` can prove each override is
+# still needed (a stale override is itself reported).
+#
+# Each entry is keyed by source filename:
+#   reason:   why the pipeline value is wrong, and what corroborates the fix
+#   verified: how the corrected value was established
+#   set:      fields merged over every record in the file
+#   silences: finding codes this override is expected to resolve
+
+overrides:
+  "Ord._7121-2024-_Franchise_Code_of_Butuan_City_3.json":
+    reason: >-
+      The pipeline emitted ordinance_no "6331-2021", which is an ordinance
+      cross-referenced in the text rather than this document's own number, and a
+      title taken from the middle of a paragraph about indorsement deadlines
+      rather than from the masthead.
+    verified: >-
+      Both the filename and the document masthead independently read 7121-2024.
+      The masthead is garbled as "ORDINA 7121-2024" because the VLM dropped
+      "NCE NO.", which is likely why the extractor fell through to a stray
+      cross-reference. The title is quoted verbatim from the same masthead.
+    set:
+      ordinance_no: "7121-2024"
+      title: "AN ORDINANCE ESTABLISHING THE FRANCHISE CODE OF BUTUAN CITY, AND FOR OTHER PURPOSES"
+    silences:
+      - ordinance_no_mismatch
+      - title_not_a_title

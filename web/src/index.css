@@ -1,0 +1,33 @@
+@import '@fontsource/ibm-plex-sans/400.css';
+@import '@fontsource/ibm-plex-sans/500.css';
+@import '@fontsource/ibm-plex-sans/600.css';
+@import '@fontsource/ibm-plex-serif/600.css';
+@import '@fontsource/ibm-plex-mono/400.css';
+@import '@fontsource/ibm-plex-mono/500.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    @apply bg-page text-ink;
+    font-family: theme('fontFamily.sans');
+    font-size: 14px;
+  }
+  body { @apply min-h-screen antialiased; }
+  /* Tabular numerals wherever numbers align (§11.2). */
+  .font-mono { font-variant-numeric: tabular-nums; }
+}
+
+@layer components {
+  .rule-hairline { @apply border border-rule; }
+}
+
+/* Respect prefers-reduced-motion for both motion exceptions (§11.5). */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

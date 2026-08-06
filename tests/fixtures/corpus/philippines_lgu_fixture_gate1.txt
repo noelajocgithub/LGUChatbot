@@ -1,0 +1,74 @@
+================================================================================
+REPUBLIC OF THE PHILIPPINES
+PROVINCE OF ILOILO | CITY GOVERNMENT OF PASSI
+OFFICE OF THE CITY MAYOR / BUSINESS PERMITS & LICENSING OFFICE (BPLO)
+================================================================================
+
+[HEADER METADATA]
+Fixture-ID: LGU-FIXTURE-2026-GATE1-002
+Target-Route: /api/v1/ingest/lgu-fixture
+Document-Type: Local Government Unit Service & Fee Schedule
+Region: Region VI - Western Visayas
+Effective-Date: 2026-01-15
+Encoding: UTF-8
+
+[SYSTEM CONFIGURATION & AUTHORIZATION]
+Policy-Ref: LGU-ORDINANCE-2025-042
+Auth-Guard: require_admin
+Embedding-Model: text-embedding-3-small
+Chunking-Strategy: semantic-section-overlap (size: 512, overlap: 64)
+
+[SECTION 1: LGU ORGANIZATIONAL OVERVIEW]
+The City Government of Passi, situated in the Province of Iloilo, operates an integrated 
+electronic Business Permits and Licensing System (eBPLS) and Citizen's Charter portal. 
+This fixture provides standard text structure for verifying text-ingestion pipelines, 
+OCR data extraction, and vector-search indexing for citizen query resolution.
+
+[SECTION 2: CITIZEN'S CHARTER SERVICE CATALOG & SCHEDULE OF FEES]
+
+Service Code: LGU-BPLO-01
+Service Title: Business Permit Application & Renewal (eBPLS)
+Office Responsible: Business Permits and Licensing Office (BPLO)
+Classification: Complex Transaction
+Processing Time: 3 Working Days
+Base Processing Fee: ₱500.00 PHP
+Zoning Clearance Fee: ₱250.00 PHP
+Sanitary Inspection Fee: ₱300.00 PHP
+Description:
+Application and processing for new business permits and annual renewals within the 
+jurisdiction of Passi City. Requires Barangay Clearance, Sanitary Permit, Fire Safety 
+Inspection Certificate (FSIC), and Occupancy Permit.
+
+Service Code: LGU-CR-02
+Service Title: Issuance of Certified True Copy of Birth / Marriage / Death Certificate
+Office Responsible: Office of the City Civil Registrar (CCRO)
+Classification: Simple Transaction
+Processing Time: 1 Working Day
+Base Fee: ₱150.00 PHP per copy
+Description:
+Request for authenticated copies of civil registry documents recorded within the municipality. 
+Requires valid government-issued photo ID and authorization letter if requested by a representative.
+
+Service Code: LGU-ENG-03
+Service Title: Building Permit & Structural Clearance
+Office Responsible: Office of the City Engineer / Building Official
+Classification: Highly Technical Transaction
+Processing Time: 7 Working Days
+Base Inspection Fee: ₱1,200.00 PHP
+Description:
+Evaluation of architectural, structural, electrical, and plumbing plans for commercial 
+and residential developments in compliance with the National Building Code of the Philippines (P.D. 1096).
+
+[SECTION 3: COMPLIANCE & COMPLAINT HANDLING STACK]
+1. Anti-Red Tape Authority (ARTA) Compliance: All processing times strictly adhere to Republic Act No. 11032 (Ease of Doing Business and Efficient Government Service Delivery Act of 2018).
+2. Data Privacy Notice: Personal information collected is protected under Republic Act No. 10173 (Data Privacy Act of 2012).
+3. Access & System Logging: System routes enforce require_admin verification for catalog modification, batch processing, and audit trail export.
+
+[SECTION 4: SAMPLE CITIZEN QUERY PROMPTS FOR VECTOR SEARCH]
+Sample Query A: "How much is the total fee for renewing a business permit in Passi City?"
+Sample Query B: "What are the requirements for securing a certified true copy of a birth certificate?"
+Sample Query C: "How many days does it take to process a building permit application under ARTA rules?"
+
+================================================================================
+END OF FIXTURE - LGU PHILIPPINES - GATE 1 ITEM 2
+================================================================================

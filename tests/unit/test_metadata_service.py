@@ -1,0 +1,239 @@
+"""Metadata extraction (§7.3), against ScriptedChat — never a real model.
+
+§7.3 asks for exactly this: "assert that garbage JSON, a date in 1823, and a
+nonsense doc_type each land in the documented fallback state."
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import date
+
+import pytest
+
+from app.services.metadata_service import (
+    MetadataService,
+    build_prompt,
+    filename_fallback,
+    needs_review,
+    parse_extraction,
+)
+from app.testing.fakes import ScriptedChat, ScriptedChatError
+
+TODAY = date(2026, 3, 1)
+
+VALID = {
+    "doc_type": "ordinance",
+    "title": "An Ordinance Adopting the Meat Inspection Code",
+    "reference_no": "6815-2023",
+    "issuing_body": "Sangguniang Panlungsod",
+    "enacted_date": None,
+    "approved_date": "2023-01-24",
+    "effective_date": None,
+    "expiry_date": None,
+    "event_date": None,
+    "language": "en",
+    "confidence": 0.9,
+}
+
+BODY = (
+    "CITY ORDINANCE NO. 6815-2023 AN ORDINANCE ADOPTING THE MEAT INSPECTION CODE. "
+    "Section 2. REPEALING CLAUSE. Ordinance Nos. 817-1990 and 6332-2021 are hereby "
+    "repealed. Section 3. EFFECTIVITY. This Ordinance shall take effect ten (10) "
+    "days after its approval."
+)
+
+
+def service(reply: str, **kwargs) -> MetadataService:
+    return MetadataService(
+        ScriptedChat([("You extract metadata", reply)]),
+        lgu_name="City of Butuan",
+        **kwargs,
+    )
+
+
+def extract(reply: str, *, body: str = BODY, **kwargs):
+    return service(reply, **kwargs).extract(body, filename="Ord._6815-2023.json", today=TODAY)
+
+
+class TestParseExtraction:
+    def test_a_valid_payload_is_read_in_full(self):
+        notes: list[str] = []
+        metadata = parse_extraction(VALID, today=TODAY, notes=notes)
+        assert metadata.reference_no == "6815-2023"
+        assert metadata.approved_date == date(2023, 1, 24)
+        assert metadata.confidence == 0.9
+        assert notes == []
+
+    def test_a_nonsense_doc_type_becomes_other(self):
+        notes: list[str] = []
+        metadata = parse_extraction({**VALID, "doc_type": "prophecy"}, today=TODAY, notes=notes)
+        assert metadata.doc_type == "other"
+        assert any("prophecy" in note for note in notes)
+
+    @pytest.mark.parametrize("bad", ["1823-03-14", "2099-01-01", "not a date"])
+    def test_an_implausible_date_is_nulled_and_noted(self, bad):
+        notes: list[str] = []
+        metadata = parse_extraction({**VALID, "approved_date": bad}, today=TODAY, notes=notes)
+        assert metadata.approved_date is None
+        assert any("approved_date" in note for note in notes)
+
+    def test_rejecting_a_date_lowers_confidence(self):
+        """A bad date is a signal the whole extraction is shaky."""
+        notes: list[str] = []
+        metadata = parse_extraction(
+            {**VALID, "approved_date": "1823-03-14"}, today=TODAY, notes=notes
+        )
+        assert metadata.confidence < VALID["confidence"]
+
+    @pytest.mark.parametrize("bad", [None, -1, 2.0, "high"])
+    def test_an_out_of_range_confidence_defaults_to_a_half(self, bad):
+        notes: list[str] = []
+        metadata = parse_extraction({**VALID, "confidence": bad}, today=TODAY, notes=notes)
+        assert metadata.confidence == 0.5
+
+    @pytest.mark.parametrize("payload", [None, "text", 42, [], ["a"]])
+    def test_a_non_object_payload_is_unusable(self, payload):
+        assert parse_extraction(payload, today=TODAY, notes=[]) is None
+
+    def test_an_unknown_language_falls_back_to_english(self):
+        metadata = parse_extraction({**VALID, "language": "klingon"}, today=TODAY, notes=[])
+        assert metadata.language == "en"
+
+    def test_status_is_never_read_from_the_payload(self):
+        """§7.3: derive status in code, never from the LLM."""
+        metadata = parse_extraction({**VALID, "status": "active"}, today=TODAY, notes=[])
+        assert not hasattr(metadata, "status")
+
+
+class TestExtractionFlow:
+    def test_the_happy_path(self):
+        metadata = extract(json.dumps(VALID))
+        assert metadata.reference_no == "6815-2023"
+        assert metadata.metadata_source == "llm"
+
+    def test_reasoning_tokens_are_stripped_before_parsing(self):
+        """Both configured models are thinking models (DECISIONS 2026-08-04-12)."""
+        reply = f"<think>Let me read the masthead.</think>{json.dumps(VALID)}"
+        assert extract(reply).reference_no == "6815-2023"
+
+    def test_a_code_fence_is_unwrapped(self):
+        assert extract(f"```json\n{json.dumps(VALID)}\n```").reference_no == "6815-2023"
+
+    def test_garbage_json_retries_then_falls_back_to_the_filename(self):
+        chat = ScriptedChat([("You extract metadata", "I cannot comply.")])
+        metadata = MetadataService(chat, lgu_name="City of Butuan").extract(
+            BODY, filename="Ord._6815-2023.json", today=TODAY
+        )
+        assert metadata.metadata_source in {"filename", "pipeline"}
+        assert len(chat.calls) == 2, "the repair retry did not fire"
+        assert any("repair" in note for note in metadata.notes)
+
+    def test_the_filename_fallback_still_recovers_the_reference_number(self):
+        metadata = extract("not json at all")
+        assert metadata.reference_no == "6815-2023"
+
+    def test_a_chat_exception_does_not_propagate(self):
+        class Exploding:
+            model = "boom"
+
+            def complete(self, *a, **k):
+                raise RuntimeError("ollama died")
+
+        metadata = MetadataService(Exploding(), lgu_name="City of Butuan").extract(
+            BODY, filename="Ord._6815-2023.json", today=TODAY
+        )
+        assert metadata.metadata_source == "filename"
+        assert any("ollama died" in note for note in metadata.notes)
+
+    def test_an_unscripted_prompt_raises_loudly(self):
+        """Proof the fake is not silently absorbing a broken prompt."""
+        chat = ScriptedChat([("something else entirely", "{}")])
+        with pytest.raises(ScriptedChatError):
+            chat.complete("You extract metadata", "x")
+
+
+class TestPipelineMetadataWins:
+    def test_the_pipeline_reference_number_overrides_the_llm(self):
+        metadata = service(json.dumps({**VALID, "reference_no": "9999-9999"})).extract(
+            BODY,
+            filename="a.json",
+            today=TODAY,
+            pipeline_meta={"reference_no": "6815-2023"},
+        )
+        assert metadata.reference_no == "6815-2023"
+        assert metadata.metadata_source == "pipeline"
+        assert any("from the pipeline" in note for note in metadata.notes)
+
+    def test_the_pipeline_title_is_preferred(self):
+        metadata = service(json.dumps(VALID)).extract(
+            BODY,
+            filename="a.json",
+            today=TODAY,
+            pipeline_meta={"title": "THE REAL TITLE"},
+        )
+        assert metadata.title == "THE REAL TITLE"
+
+    def test_absent_pipeline_metadata_leaves_the_llm_result(self):
+        metadata = service(json.dumps(VALID)).extract(
+            BODY, filename="a.json", today=TODAY, pipeline_meta={}
+        )
+        assert metadata.reference_no == "6815-2023"
+        assert metadata.metadata_source == "llm"
+
+
+class TestDerivationsThatNeverUseTheModel:
+    def test_supersedes_references_are_extracted_from_the_text(self):
+        metadata = extract(json.dumps(VALID))
+        assert metadata.supersedes_references == ["817-1990", "6332-2021"]
+
+    def test_the_document_does_not_supersede_itself(self):
+        body = BODY.replace("817-1990 and 6332-2021", "6815-2023 and 6332-2021")
+        metadata = extract(json.dumps(VALID), body=body)
+        assert "6815-2023" not in metadata.supersedes_references
+
+    def test_the_effectivity_clause_is_recorded(self):
+        metadata = extract(json.dumps(VALID))
+        assert metadata.relative_effectivity is not None
+        assert metadata.relative_effectivity.offset_days == 10
+
+    def test_the_immediate_policy_uses_the_approval_date(self):
+        metadata = extract(json.dumps(VALID))
+        assert metadata.effective_date == date(2023, 1, 24)
+        assert not metadata.effective_date_is_approximate
+
+    def test_the_derive_policy_applies_the_offset(self):
+        metadata = extract(json.dumps(VALID), policy="derive")
+        assert metadata.effective_date == date(2023, 2, 3)
+
+
+class TestNeedsReview:
+    def test_a_filename_fallback_needs_review(self):
+        assert needs_review(filename_fallback("a.json", notes=[]))
+
+    def test_low_confidence_needs_review(self):
+        metadata = parse_extraction({**VALID, "confidence": 0.3}, today=TODAY, notes=[])
+        assert needs_review(metadata)
+
+    def test_an_unresolved_supersedes_reference_needs_review(self):
+        metadata = parse_extraction(VALID, today=TODAY, notes=[])
+        assert needs_review(metadata, unresolved_supersedes=True)
+
+    def test_a_clean_extraction_does_not(self):
+        metadata = parse_extraction(VALID, today=TODAY, notes=[])
+        assert not needs_review(metadata)
+
+
+class TestPrompt:
+    def test_the_prompt_names_the_lgu_and_carries_the_schema(self):
+        system, user = build_prompt(BODY, lgu_name="City of Butuan")
+        assert "City of Butuan" in system
+        assert "reference_no" in system
+        assert BODY[:50] in user
+
+    def test_only_the_head_and_tail_are_sent(self):
+        """The middle is body text and would only dilute the prompt."""
+        long_body = "HEAD" + ("x" * 20000) + "TAIL"
+        _, user = build_prompt(long_body, lgu_name="City of Butuan")
+        assert "HEAD" in user and "TAIL" in user
+        assert len(user) < len(long_body)
