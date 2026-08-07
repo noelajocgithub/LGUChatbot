@@ -12,7 +12,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { http, HttpResponse } from 'msw'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
 import userEvent from '@testing-library/user-event'
-import { QueryLog, formatDuration, outcomeOf } from './QueryLog'
+import { QueryLog, PIPELINE_STEPS, formatDuration, outcomeOf, stepColumnsFor } from './QueryLog'
 import { server } from '../mocks/server'
 
 beforeAll(() => server.listen({ onUnhandledRequest: 'error' }))
@@ -28,6 +28,19 @@ function run(overrides: Partial<Record<string, unknown>> = {}) {
     intent: 'factual_lookup',
     chat_model: 'llama3.1:8b',
     total_ms: 28350,
+    slowest_stage: 'generate',
+    slowest_ms: 75273.38,
+    stage_ms: {
+      router: 5916.72,
+      vector: 124.97,
+      keyword: 57.95,
+      reference: 0.05,
+      catalog: 0.02,
+      fusion: 0.24,
+      rerank: 7818.36,
+      assembly: 18.29,
+      generate: 75273.38,
+    },
     dropped_count: 0,
     kept_count: 1,
     created_at: '2026-08-05T09:15:00Z',
@@ -167,5 +180,73 @@ describe('QueryLog', () => {
     renderLog()
     await screen.findByText('how much is a business permit')
     expect(screen.queryByRole('button', { name: 'Older' })).not.toBeInTheDocument()
+  })
+})
+
+describe('stepColumnsFor', () => {
+  it('keeps the pipeline order regardless of what a run happens to contain', () => {
+    // Deriving column order per row would put a step in a different place on
+    // different rows, which destroys the only thing a column is for.
+    const shuffled = { stage_ms: { generate: 1, router: 2 } } as never
+    expect(stepColumnsFor([shuffled])).toEqual([...PIPELINE_STEPS])
+  })
+
+  it('appends a stage it does not know about rather than hiding its time', () => {
+    const relaxed = { stage_ms: { router: 1, 'vector:relaxed': 9 } } as never
+    const columns = stepColumnsFor([relaxed])
+    expect(columns).toContain('vector:relaxed')
+    expect(columns.slice(0, PIPELINE_STEPS.length)).toEqual([...PIPELINE_STEPS])
+  })
+
+  it('returns the canonical steps even for an empty page', () => {
+    expect(stepColumnsFor([])).toEqual([...PIPELINE_STEPS])
+  })
+})
+
+describe('QueryLog step columns', () => {
+  it('gives every pipeline step its own column', async () => {
+    servePage([run()])
+    renderLog()
+    await screen.findByText('how much is a business permit')
+    for (const step of PIPELINE_STEPS) {
+      expect(screen.getByRole('columnheader', { name: step })).toBeInTheDocument()
+    }
+  })
+
+  it('shows each step its time and its share', async () => {
+    servePage([run()])
+    renderLog()
+    expect(await screen.findByText('75.3s')).toBeInTheDocument()
+    expect(screen.getByText('84.4%')).toBeInTheDocument()
+    expect(screen.getByText('7.8s')).toBeInTheDocument()
+    expect(screen.getByText('8.8%')).toBeInTheDocument()
+  })
+
+  it('distinguishes a step that did not run from one that ran instantly', async () => {
+    // The catalog is skipped entirely on a document-only query. Rendering that
+    // as 0ms would claim it ran and cost nothing, which is a different fact.
+    servePage([run({ stage_ms: { router: 100, generate: 900 } })])
+    renderLog()
+    await screen.findByText('how much is a business permit')
+    expect(screen.getAllByText('—').length).toBeGreaterThan(0)
+  })
+
+  it('still shows the end-to-end total alongside the steps', async () => {
+    servePage([run()])
+    renderLog()
+    expect(await screen.findByRole('columnheader', { name: 'Total' })).toBeInTheDocument()
+    expect(screen.getByText('28.4s')).toBeInTheDocument()
+  })
+
+  it('shares are computed per run, so two rows do not distort each other', async () => {
+    servePage([
+      run({ id: 1, stage_ms: { router: 500, generate: 500 }, slowest_stage: 'generate' }),
+      run({ id: 2, stage_ms: { router: 100, generate: 900 }, slowest_stage: 'generate' }),
+    ])
+    renderLog()
+    await screen.findAllByText('how much is a business permit')
+    expect(screen.getAllByText('50.0%')).toHaveLength(2)
+    expect(screen.getByText('90.0%')).toBeInTheDocument()
+    expect(screen.getByText('10.0%')).toBeInTheDocument()
   })
 })

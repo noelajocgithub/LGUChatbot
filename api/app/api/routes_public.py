@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import json
+import logging
+import queue
+import threading
 from datetime import date
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
@@ -13,6 +18,8 @@ from app.adapters.postgres.repositories import ChunkRepo, DocumentRepo, JobRepo
 from app.api.deps import ContainerDep, DbDep, SettingsDep
 from app.config import LGU_NAME
 from app.services.ingest_service import IngestBusy
+
+logger = logging.getLogger("lgu_kb")
 
 router = APIRouter(prefix="/api", tags=["public"])
 
@@ -70,11 +77,24 @@ def health(settings: SettingsDep, db: DbDep) -> Any:
         )
     )
 
+    auth_problems = settings.auth_problems()
     components.append(
         HealthComponent(
             name="admin_auth",
-            ok=not settings.problems,
-            detail="; ".join(settings.problems) or None,
+            ok=not auth_problems,
+            detail="; ".join(auth_problems) or None,
+        )
+    )
+
+    # Chat and routing are hosted (DECISIONS 2026-08-06-02). Reported as its own
+    # component so "the admin login is fine but chat cannot run" is legible at a
+    # glance — they are different failures with different remedies.
+    llm_problems = settings.llm_problems()
+    components.append(
+        HealthComponent(
+            name="openrouter",
+            ok=not llm_problems,
+            detail="; ".join(llm_problems) or settings.openrouter_host,
         )
     )
 
@@ -168,6 +188,16 @@ def chat(payload: ChatRequest, container: ContainerDep, db: DbDep) -> Any:
             },
         ) from busy
 
+    return _chat_payload(result)
+
+
+def _chat_payload(result: Any) -> ChatResponse:
+    """Build the public answer payload.
+
+    Shared by ``/api/chat`` and ``/api/chat/stream`` so the two cannot drift. A
+    streaming client and a blocking client must receive the same answer; the
+    only difference between them should be *when* it arrives.
+    """
     claims = (
         [ClaimOut(text=c.text, sources=c.sources) for c in result.guard_result.kept]
         if result.guard_result
@@ -201,6 +231,120 @@ def chat(payload: ChatRequest, container: ContainerDep, db: DbDep) -> Any:
         intent=result.decision.intent,
         router_fallback=result.decision.fallback,
         has_lapsed_sources=result.context.has_lapsed_sources,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Streaming chat — the same answer, with progress
+# --------------------------------------------------------------------------- #
+#
+# A query takes ~10s, and 69% of that is a single stage (generation). A user
+# watching a disabled input for ten seconds cannot tell a working system from a
+# broken one — that is how this was first reported.
+#
+# The pipeline is synchronous and stays that way. It runs on a worker thread and
+# pushes each completed stage onto a queue, which this generator drains into
+# Server-Sent Events. Nothing in `core/` or `services/` knows it is being
+# watched: every stage already calls `trace.add()`, which is the only hook this
+# needs.
+#
+# `/api/chat` is unchanged and still the contract for anything that does not
+# want a stream.
+
+#: What each stage is called in front of a resident. The stage names are
+#: internal vocabulary; "vector" and "rrf" mean nothing to someone asking about
+#: a business permit.
+STAGE_LABELS: dict[str, str] = {
+    "router": "Understanding the question",
+    "vector": "Searching by meaning",
+    "keyword": "Searching by keyword",
+    "reference": "Checking ordinance numbers",
+    "catalog": "Checking the service catalogue",
+    "fusion": "Combining results",
+    "rerank": "Ranking the best passages",
+    "assembly": "Reading the passages",
+    "generate": "Writing the answer",
+}
+
+#: Emitted so the client can show the whole list up front, greyed, and light
+#: each one as it completes. A list that grows one item at a time gives no
+#: sense of how much is left.
+STAGE_ORDER = list(STAGE_LABELS)
+
+
+def _sse(event: str, payload: dict[str, Any]) -> str:
+    return f"event: {event}\ndata: {json.dumps(payload)}\n\n"
+
+
+@router.post("/chat/stream")
+def chat_stream(payload: ChatRequest, container: ContainerDep, db: DbDep) -> Any:
+    """The same answer as ``/api/chat``, preceded by stage events.
+
+    Event types: ``start``, ``stage``, ``answer``, ``indexing``, ``error``.
+    The client must treat ``answer`` as authoritative and ignore stage events
+    entirely if it wishes — they carry no information the answer lacks.
+    """
+    service = container.query_service(db)
+    as_of = payload.as_of or container.clock.today()
+
+    events: queue.Queue = queue.Queue()
+    DONE = object()
+
+    def on_stage(stage: Any) -> None:
+        events.put(
+            (
+                "stage",
+                {
+                    "stage": stage.stage,
+                    "label": STAGE_LABELS.get(stage.stage, stage.stage),
+                    "took_ms": round(stage.took_ms, 1),
+                },
+            )
+        )
+
+    def run() -> None:
+        try:
+            result = service.answer(payload.message, today=as_of, on_stage=on_stage)
+            events.put(("answer", _chat_payload(result).model_dump(mode="json")))
+        except IngestBusy as busy:
+            job = JobRepo(db).active()
+            events.put(
+                (
+                    "indexing",
+                    {
+                        "detail": "Indexing in progress — chat resumes when it finishes.",
+                        "filename": busy.current,
+                        "progress": float(job.progress) if job and job.progress else None,
+                    },
+                )
+            )
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.exception("streaming chat failed")
+            events.put(("error", {"detail": f"{type(exc).__name__}: {exc}"}))
+        finally:
+            events.put(DONE)
+
+    def stream():
+        # Sent before any work starts, so the client can render the full step
+        # list immediately rather than after the first stage completes.
+        steps = [{"stage": name, "label": STAGE_LABELS[name]} for name in STAGE_ORDER]
+        yield _sse("start", {"steps": steps})
+        worker = threading.Thread(target=run, name="chat-stream", daemon=True)
+        worker.start()
+        while True:
+            item = events.get()
+            if item is DONE:
+                break
+            event, data = item
+            yield _sse(event, data)
+        worker.join(timeout=1)
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        # Without this an intermediary may buffer the whole response and defeat
+        # the entire point of streaming it.
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
 

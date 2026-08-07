@@ -595,14 +595,28 @@ function ModelsPanel() {
   if (!models.data) return <p className="text-base text-ink-muted">Loading models…</p>
   const data = models.data
 
+  // Roles no longer share a provider. Offering a hosted model for the embed
+  // role would be offering something OpenRouter cannot do at all.
+  const hosted = data.available.filter((m) => m.provider === 'openrouter')
+  const local = data.available.filter((m) => m.provider !== 'openrouter')
+
   return (
     <div className="space-y-6">
       <h1 className="font-display text-xl text-ink">Models</h1>
 
-      {!data.ollama_reachable ? (
+      {/* The two providers fail independently and for different reasons, so
+          one banner saying "Ollama is down" would be wrong half the time.
+          Chat and routing are hosted; embeddings are local. */}
+      {data.providers && data.providers.openrouter === false ? (
         <p role="alert" className="border border-stamp-void bg-paper p-3 text-base text-ink">
-          Ollama is not running. Start it with <code className="font-mono">ollama serve</code>. Chat
-          is unavailable until it is.
+          OpenRouter is unreachable. Chat and routing are unavailable until it returns — check the
+          network and <code className="font-mono">OPENROUTER_API_KEY</code>.
+        </p>
+      ) : null}
+      {data.providers && data.providers.ollama === false ? (
+        <p role="alert" className="border border-stamp-void bg-paper p-3 text-base text-ink">
+          Ollama is not running. Start it with <code className="font-mono">ollama serve</code>.
+          Embedding — and therefore indexing and vector search — is unavailable until it is.
         </p>
       ) : null}
 
@@ -616,9 +630,9 @@ function ModelsPanel() {
               onChange={(event) => setRoles.mutate({ [role]: event.target.value })}
               className="mt-1 w-full border border-rule bg-paper px-2 py-1.5 text-base"
             >
-              {data.available.map((m) => (
+              {hosted.map((m) => (
                 <option key={m.name} value={m.name}>
-                  {m.name} — {m.size_gb} GB
+                  {m.name}
                 </option>
               ))}
             </select>
@@ -641,9 +655,9 @@ function ModelsPanel() {
           onChange={(event) => setPendingEmbed(event.target.value)}
           className="mt-3 w-full border border-rule bg-paper px-2 py-1.5 text-base"
         >
-          {data.available.map((m) => (
+          {local.map((m) => (
             <option key={m.name} value={m.name}>
-              {m.name}
+              {m.name} — {m.size_gb} GB
             </option>
           ))}
         </select>

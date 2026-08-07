@@ -28,26 +28,26 @@ LGU_NAME = "City of Butuan"
 EMBED_MODEL = "bge-m3:latest"
 EMBED_DIM = 1024
 
-#: Operator decision, DECISIONS.md 2026-08-05-11. Chosen on measured answer
-#: quality against the real corpus, not on size: it scored 3/5 against
-#: gemma4:e4b's 2/5, is faster (20.3 s vs 25.0 s average, 23 s vs 43 s worst
-#: case), and uses half the memory (4.92 GB vs 9.61 GB).
+#: Operator decision, DECISIONS.md 2026-08-06-02: chat and router both move to
+#: OpenRouter. Superseded ``llama3.1:8b``, which was chosen on measured answer
+#: quality (DECISIONS 2026-08-05-11) and remains the fallback if the hosted
+#: model is ever withdrawn.
 #:
-#: It is also the only non-thinking instruct model on this machine, so
-#: structured output does not depend on ``think: false`` surviving a future
-#: refactor.
-CHAT_MODEL = "llama3.1:8b"
+#: Advertises ``structured_outputs``, so the JSON Schema still constrains
+#: generation rather than merely the syntax — the property the citation
+#: contract depends on.
+CHAT_MODEL = "deepseek/deepseek-v4-flash-0731"
 
-#: Operator decision, DECISIONS.md 2026-08-05-04. 1.32 GB, 1.2B parameters.
-#: Unlike every other small model on this machine it is **not** a thinking
-#: model (`capabilities: completion, tools`), so structured output does not
-#: depend on `think: false` being remembered. It also classifies intent better:
-#: it recognises "how much is a business permit" as a service_inquiry where
-#: qwen3.5:0.8b labelled everything factual_lookup.
-ROUTER_MODEL = "llama3.2:1b"
+#: The same hosted model as chat (DECISIONS 2026-08-06-02). Locally these were
+#: split because an 8B chat model was too slow to route with and a 1B model was
+#: too weak to answer with; a hosted model removes the memory pressure that
+#: forced the trade, and one model is one thing to reason about when routing
+#: misbehaves. Superseded ``llama3.2:1b`` (DECISIONS 2026-08-05-04).
+ROUTER_MODEL = "deepseek/deepseek-v4-flash-0731"
 
-#: §2.6 keep-alive policy. Embed unloads immediately during interactive use and
-#: is held only for the duration of a bulk ingest job.
+#: §2.6 keep-alive policy. Only the embed entries still apply: chat and router
+#: are hosted and hold no local memory. The chat and router keys are kept so an
+#: operator reverting to local models does not have to reconstruct the policy.
 KEEP_ALIVE = {"embed_interactive": "0", "embed_ingest": "10m", "chat": "5m", "router": "2m"}
 
 # --------------------------------------------------------------------------- #

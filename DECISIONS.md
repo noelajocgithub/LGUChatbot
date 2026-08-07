@@ -1003,6 +1003,71 @@ Two consequences worth stating rather than discovering later:
   rendered context per query, which is most of the corpus over time. Available
   if wanted; not assumed.
 
+**2026-08-06-02 — Chat and routing move to OpenRouter
+(`deepseek/deepseek-v4-flash-0731`). Embeddings and reranking stay local.**
+
+Operator instruction. It reverses §2's "local, offline, no cloud services" and
+§13's "cloud model fallback" non-goal for the two generative roles, so it is
+recorded rather than left as an unexplained contradiction with the spec.
+
+**What could not move, and why.** OpenRouter serves *no embedding models* —
+verified against its live catalogue, not assumed. `bge-m3` therefore stays on
+Ollama, which means Ollama remains a required dependency and the 7,773 vectors
+already indexed stay valid with no re-embed and no migration of the vector
+column. The reranker is a local HuggingFace cross-encoder, was never an Ollama
+model, and stays as it is (GATE 1 requires a real cross-encoder).
+
+So the honest description is a **hybrid**, not a cutover:
+
+| role | before | after |
+|---|---|---|
+| chat | `llama3.1:8b` (Ollama) | `deepseek/deepseek-v4-flash-0731` (OpenRouter) |
+| router | `llama3.2:1b` (Ollama) | `deepseek/deepseek-v4-flash-0731` (OpenRouter) |
+| embed | `bge-m3` (Ollama) | unchanged |
+| rerank | `bge-reranker-v2-m3` (local) | unchanged |
+
+**Why the ports paid off.** `OpenRouterChat` satisfies the same `ChatPort` as
+`OllamaChat`, so nothing in `core/` or `services/` changed at all — the swap is
+one constructor in `container.py`. The 1,179 tests that existed before this
+change all still pass untouched, because they were written against fakes rather
+than against Ollama.
+
+**Two behaviours were carried over deliberately**, because their reasons are
+about this application rather than about Ollama. Reasoning is excluded on every
+call (`reasoning: {exclude: true}`), the hosted equivalent of `think: false` —
+and here a model that reasons instead of answering bills for the privilege. And
+a real JSON Schema is sent rather than `{"type": "json_object"}`: plain JSON mode
+returns valid JSON in a schema the model invented, which parses cleanly and
+yields zero claims. The model advertises `structured_outputs`, so the schema
+constrains generation itself.
+
+**The trap this nearly walked into.** `system_config` is authoritative for model
+roles; `config.py` only supplies seeds, and the migration that seeded them ran
+long ago. Editing `CHAT_MODEL` changes nothing for an existing database — the
+stored row still said `llama3.1:8b`, and every query would have 400'd against
+OpenRouter with a model that does not exist there. Migration `0004` is what
+actually moves them, and it rewrites **only** rows still holding the superseded
+local names, so a deliberate operator choice is never overwritten.
+
+**Consequences to weigh, stated rather than buried:**
+
+* **Resident questions now leave the machine.** Every question a citizen types
+  goes to a third-party API in plaintext, and the query log added in
+  2026-08-06-01 retains them locally as well. For a public LGU service this
+  deserves a privacy notice and a retention policy before launch. It is the
+  single largest change in the system's posture, and it is not a technical one.
+* **The app is no longer offline.** Ingest, keyword search and reference lookup
+  still work without internet; chat and routing do not. `/api/health` reports
+  `openrouter` as its own component so this is legible as its own failure rather
+  than as a broken admin login.
+* **Queries now cost money.** $0.09/M input, $0.18/M output. Negligible per
+  query; not zero. §5.1's "no test may call Ollama or HuggingFace" is extended
+  in `conftest.py` to OpenRouter, and the key set for tests is deliberately
+  invalid so that a test which somehow reached the network fails on a 401
+  instead of quietly billing.
+* **Reverting is a migration, not a code change.** `downgrade()` on 0004 puts
+  the local model names back.
+
 ---
 
 ## Open — awaiting operator input

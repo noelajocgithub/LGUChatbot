@@ -476,6 +476,59 @@ class TestQueryLog:
         assert detail["trace"]["stages"]
         assert isinstance(detail["dropped_claims"], list)
 
+    def test_the_row_names_the_step_that_dominated(self, admin_client, container, indexed):
+        """A total says a query was slow; only the step says what to go fix.
+
+        Which step it is is not fixed: reranking dominated with a local chat
+        model, generation dominates with a hosted one.
+        """
+        admin_client.post("/api/chat", json={"message": "business permit fee"})
+        run = admin_client.get("/api/admin/query-runs").json()["runs"][0]
+        assert run["slowest_stage"] in {
+            "router",
+            "vector",
+            "keyword",
+            "reference",
+            "catalog",
+            "fusion",
+            "rerank",
+            "assembly",
+            "generate",
+        }
+        assert run["slowest_ms"] is not None
+
+    def test_the_slowest_step_is_actually_the_slowest(self, admin_client, container, indexed):
+        """Guards the `max` — a `min` here would be silently plausible."""
+        admin_client.post("/api/chat", json={"message": "business permit fee"})
+        run_id = admin_client.get("/api/admin/query-runs").json()["runs"][0]["id"]
+        summary = admin_client.get("/api/admin/query-runs").json()["runs"][0]
+        stages = admin_client.get(f"/api/admin/query-runs/{run_id}").json()["trace"]["stages"]
+        assert summary["slowest_ms"] == pytest.approx(max(s["took_ms"] for s in stages), abs=0.1)
+
+    def test_the_detail_carries_a_timing_for_every_step(self, admin_client, container, indexed):
+        """The breakdown is rendered from the trace, so every stage needs one."""
+        admin_client.post("/api/chat", json={"message": "business permit fee"})
+        run_id = admin_client.get("/api/admin/query-runs").json()["runs"][0]["id"]
+        stages = admin_client.get(f"/api/admin/query-runs/{run_id}").json()["trace"]["stages"]
+        assert stages
+        assert all(isinstance(s.get("took_ms"), (int, float)) for s in stages)
+
+    def test_the_row_carries_a_time_for_every_step(self, admin_client, container, indexed):
+        """The log gives each step its own column, so the summary must carry
+        each step — a detail view cannot answer "is this step slow on every
+        query", which is a comparison down a column."""
+        admin_client.post("/api/chat", json={"message": "business permit fee"})
+        run = admin_client.get("/api/admin/query-runs").json()["runs"][0]
+        assert set(run["stage_ms"]) >= {"router", "vector", "fusion", "assembly", "generate"}
+        assert all(isinstance(v, (int, float)) for v in run["stage_ms"].values())
+
+    def test_stage_times_sum_to_the_total(self, admin_client, container, indexed):
+        """`trace.total_ms` is defined as this sum, so a column that did not add
+        up would mean the summary had lost a stage."""
+        admin_client.post("/api/chat", json={"message": "business permit fee"})
+        run = admin_client.get("/api/admin/query-runs").json()["runs"][0]
+        assert sum(run["stage_ms"].values()) == pytest.approx(run["total_ms"], abs=0.5)
+
     def test_an_unknown_run_is_404_not_an_empty_shell(self, admin_client, container):
         assert admin_client.get("/api/admin/query-runs/999999").status_code == 404
 
@@ -483,3 +536,104 @@ class TestQueryLog:
         """An unbounded limit turns one request into a full-table read."""
         assert admin_client.get("/api/admin/query-runs?limit=500").status_code == 422
         assert admin_client.get("/api/admin/query-runs?offset=-1").status_code == 422
+
+
+class TestChatStream:
+    """SSE progress events (Option B).
+
+    A query takes ~10s and 69% of it is one stage, so a user watching a static
+    screen cannot tell a working system from a broken one. These events exist
+    to answer "is it still going", and the guarantee that matters is that they
+    never change the *answer*.
+    """
+
+    def _events(self, body: str) -> list[tuple[str, dict]]:
+        import json as _json
+
+        out = []
+        for block in body.strip().split("\n\n"):
+            if not block.strip():
+                continue
+            name = payload = None
+            for line in block.splitlines():
+                if line.startswith("event: "):
+                    name = line[7:]
+                elif line.startswith("data: "):
+                    payload = _json.loads(line[6:])
+            if name:
+                out.append((name, payload))
+        return out
+
+    def test_it_announces_the_steps_before_doing_any_work(self, client, container, indexed):
+        """The client renders the whole list greyed and lights each one.
+
+        A list that grows an item at a time gives no sense of how much is left,
+        which is most of what someone waiting wants to know.
+        """
+        body = client.post("/api/chat/stream", json={"message": "business permit fee"}).text
+        events = self._events(body)
+        assert events[0][0] == "start"
+        stages = [s["stage"] for s in events[0][1]["steps"]]
+        assert stages[0] == "router" and stages[-1] == "generate"
+        assert all(s["label"] for s in events[0][1]["steps"]), (
+            "every step needs a plain-language label"
+        )
+
+    def test_each_stage_reports_as_it_completes(self, client, container, indexed):
+        body = client.post("/api/chat/stream", json={"message": "business permit fee"}).text
+        names = [d["stage"] for kind, d in self._events(body) if kind == "stage"]
+        assert "router" in names
+        assert "generate" in names
+        assert names.index("router") < names.index("generate"), (
+            "events must arrive in pipeline order"
+        )
+
+    def test_stage_events_are_labelled_for_a_resident_not_an_engineer(
+        self, client, container, indexed
+    ):
+        """ "vector" and "rrf" mean nothing to someone asking about a permit."""
+        body = client.post("/api/chat/stream", json={"message": "business permit fee"}).text
+        labels = {d["stage"]: d["label"] for kind, d in self._events(body) if kind == "stage"}
+        assert labels.get("generate") == "Writing the answer"
+        assert labels.get("router") == "Understanding the question"
+
+    def test_the_answer_is_identical_to_the_blocking_endpoint(self, client, container, indexed):
+        """The whole point: progress is additive, never a different answer."""
+        blocking = client.post("/api/chat", json={"message": "business permit fee"}).json()
+        body = client.post("/api/chat/stream", json={"message": "business permit fee"}).text
+        streamed = next(d for kind, d in self._events(body) if kind == "answer")
+        for field in ("answer", "claims", "intent", "has_lapsed_sources"):
+            assert streamed[field] == blocking[field], field
+        assert [s["label"] for s in streamed["sources"]] == [
+            s["label"] for s in blocking["sources"]
+        ]
+
+    def test_it_is_served_as_an_event_stream(self, client, container, indexed):
+        response = client.post("/api/chat/stream", json={"message": "business permit fee"})
+        assert response.headers["content-type"].startswith("text/event-stream")
+        # Without this an intermediary may buffer the lot and defeat the point.
+        assert response.headers.get("x-accel-buffering") == "no"
+
+    def test_an_ingest_in_progress_is_a_state_not_an_error(self, client, container, indexed):
+        """§2.6 again: a 409 is a product state. Over SSE it is an event, and
+        the stream must still close cleanly rather than hang."""
+        with container.lock.hold("bulk.json"):
+            body = client.post("/api/chat/stream", json={"message": "business permit fee"}).text
+        kinds = [kind for kind, _ in self._events(body)]
+        assert "indexing" in kinds
+        assert "answer" not in kinds
+
+    def test_the_stream_is_public_like_chat(self, client, container, indexed):
+        assert client.post("/api/chat/stream", json={"message": "permit"}).status_code == 200
+
+    def test_a_run_reaches_the_query_log_exactly_once(self, client, container, indexed, db_session):
+        """Streaming must not double-persist, or the log would count every
+        streamed question twice."""
+        from sqlalchemy import func, select
+
+        from app.adapters.postgres import models as db
+
+        before = db_session.scalar(select(func.count()).select_from(db.QueryRun))
+        client.post("/api/chat/stream", json={"message": "business permit fee"})
+        after = db_session.scalar(select(func.count()).select_from(db.QueryRun))
+        assert after == before + 1

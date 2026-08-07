@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -17,6 +18,18 @@ from app.settings import Settings, get_settings
 logger = logging.getLogger("lgu_kb")
 
 
+def _preload_reranker(app: FastAPI) -> None:
+    """Failure is not fatal: the reranker degrades to `NullReranker` at query
+    time, and refusing to boot over a warm-up would be worse than a slow first
+    query."""
+    try:
+        started = time.monotonic()
+        app.state.container.reranker.load()
+        logger.info("reranker preloaded in %.1fs", time.monotonic() - started)
+    except Exception as exc:
+        logger.warning("reranker preload failed, will retry on first query: %s", exc)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings: Settings = app.state.settings
@@ -29,6 +42,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Logged as a warning, not raised: /api/health must still answer and
         # name the problem, which is more useful during setup than a crash.
         logger.warning("configuration problem: %s", problem)
+
+    # Load the cross-encoder now rather than inside the first query. It is
+    # 2.2 GB and lazy-loaded, so the first question after a restart paid the
+    # whole load — about two minutes — while a real user waited. Startup is the
+    # right place to spend that.
+    #
+    # Failure is not fatal: the reranker degrades to `NullReranker` at query
+    # time, and refusing to boot over a warm-up would be worse than a slow
+    # first query.
+    if not settings.preload_reranker:
+        logger.info("reranker preload disabled; it will load on first query")
+    else:
+        _preload_reranker(app)
 
     try:
         yield

@@ -76,6 +76,8 @@ export interface ModelsResult {
     size_gb: number
     parameter_size: string | null
     capabilities: string[]
+    /** 'openrouter' (chat, router) or 'ollama' (embeddings only). */
+    provider: string
   }>
   embed: string
   chat: string
@@ -86,6 +88,8 @@ export interface ModelsResult {
   running: Array<Record<string, unknown>>
   indexed_documents: number
   ollama_reachable: boolean
+  /** Per-provider reachability, so the banner can name the one that is down. */
+  providers: Record<string, boolean>
 }
 
 /** §9.2 step 3. One column, as proposed and as the admin may edit it. */
@@ -172,6 +176,11 @@ export interface QueryRunSummary {
   intent: string | null
   chat_model: string | null
   total_ms: number | null
+  /** Which step dominated, so "why slow" is answerable while scanning. */
+  slowest_stage: string | null
+  slowest_ms: number | null
+  /** Duration per pipeline step, keyed by stage name. Drives the step columns. */
+  stage_ms: Record<string, number>
   dropped_count: number
   kept_count: number
   created_at: string

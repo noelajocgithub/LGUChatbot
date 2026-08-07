@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { EmptyState } from './EmptyState'
+import { StageTimings, type TraceStage } from './StageTimings'
 import { adminApi, type QueryRunSummary } from '../lib/adminApi'
 
 /**
@@ -28,6 +29,53 @@ export function formatDuration(ms: number | null): string {
 export function outcomeOf(run: QueryRunSummary): 'answered' | 'no answer' | 'partial' {
   if (run.kept_count === 0) return 'no answer'
   return run.dropped_count > 0 ? 'partial' : 'answered'
+}
+
+/**
+ * Pipeline order (§4.5), which is the order the trace records and the order the
+ * diagram reads in. Columns are fixed rather than derived per row so that a
+ * given step is always in the same place — the whole point of a column is
+ * comparing it down the page, and that breaks the moment a row shifts it.
+ */
+export const PIPELINE_STEPS = [
+  'router',
+  'vector',
+  'keyword',
+  'reference',
+  'catalog',
+  'fusion',
+  'rerank',
+  'assembly',
+  'generate',
+] as const
+
+/** What each step does. Shown as a column tooltip, since the header is a slug. */
+export const STAGE_LABEL: Record<string, string> = {
+  router: 'Router — intent, filters, as-of date',
+  vector: 'Vector search — pgvector HNSW',
+  keyword: 'Keyword search — Postgres FTS',
+  reference: 'Reference lookup — exact ordinance number',
+  catalog: 'Service catalog — structured rows',
+  fusion: 'Reciprocal rank fusion',
+  rerank: 'Cross-encoder rerank',
+  assembly: 'Context assembly — parent sections, dedupe',
+  generate: 'Generation + citation guard',
+}
+
+/**
+ * The canonical steps, plus any the page actually contains that are not in the
+ * list — the relaxed-retry retrievers (`vector:relaxed`) among them. Appending
+ * rather than discarding them means a stage can never spend time that the table
+ * silently fails to account for.
+ */
+export function stepColumnsFor(runs: QueryRunSummary[]): string[] {
+  const extra = new Set<string>()
+  for (const run of runs) {
+    for (const name of Object.keys(run.stage_ms ?? {})) {
+      if (!(PIPELINE_STEPS as readonly string[]).includes(name)) extra.add(name)
+    }
+  }
+  return [...PIPELINE_STEPS, ...[...extra].sort()]
 }
 
 const OUTCOME_STYLE: Record<string, string> = {
@@ -60,6 +108,7 @@ export function QueryLog() {
     )
 
   const { runs, total } = page.data
+  const stepColumns = stepColumnsFor(runs)
 
   return (
     <div className="space-y-6">
@@ -93,18 +142,28 @@ export function QueryLog() {
                   <th className="py-2 pr-4 font-normal">Question</th>
                   <th className="py-2 pr-4 font-normal">Outcome</th>
                   <th className="py-2 pr-4 font-normal">Model</th>
-                  <th className="py-2 pr-4 text-right font-normal">Took</th>
+                  {stepColumns.map((step) => (
+                    <th
+                      key={step}
+                      title={STAGE_LABEL[step] ?? step}
+                      className="py-2 pr-3 text-right font-mono text-xs font-normal"
+                    >
+                      {step}
+                    </th>
+                  ))}
+                  <th className="py-2 pr-2 text-right font-normal">Total</th>
                 </tr>
               </thead>
               <tbody>
                 {runs.map((run) => {
                   const outcome = outcomeOf(run)
+                  const measured = Object.values(run.stage_ms ?? {}).reduce((a, b) => a + b, 0)
                   return (
                     <tr key={run.id} className="border-b border-rule align-top">
                       <td className="py-2 pr-4 font-mono text-xs text-ink-muted">
                         {new Date(run.created_at).toLocaleString()}
                       </td>
-                      <td className="py-2 pr-4">
+                      <td className="min-w-[18rem] py-2 pr-4">
                         <button
                           type="button"
                           onClick={() => setOpenId(openId === run.id ? null : run.id)}
@@ -130,7 +189,36 @@ export function QueryLog() {
                       <td className="py-2 pr-4 font-mono text-xs text-ink-muted">
                         {run.chat_model ?? '—'}
                       </td>
-                      <td className="py-2 pr-4 text-right font-mono text-xs text-ink-muted">
+                      {stepColumns.map((step) => {
+                        const ms = run.stage_ms?.[step]
+                        // Absent is not zero. A stage that never ran — the
+                        // catalog on a document-only query — must not read as a
+                        // stage that ran instantly.
+                        if (ms === undefined) {
+                          return (
+                            <td
+                              key={step}
+                              className="py-2 pr-3 text-right font-mono text-xs text-ink-muted/40"
+                            >
+                              —
+                            </td>
+                          )
+                        }
+                        const share = measured > 0 ? (ms / measured) * 100 : 0
+                        const dominant = step === run.slowest_stage
+                        return (
+                          <td
+                            key={step}
+                            className={`py-2 pr-3 text-right font-mono text-xs ${
+                              dominant ? 'text-ink' : 'text-ink-muted'
+                            }`}
+                          >
+                            {formatDuration(ms)}
+                            <span className="block text-ink-muted/70">{share.toFixed(1)}%</span>
+                          </td>
+                        )
+                      })}
+                      <td className="py-2 pr-2 text-right font-mono text-xs text-ink">
                         {formatDuration(run.total_ms)}
                       </td>
                     </tr>
@@ -225,6 +313,15 @@ function RunDetail({
           </ul>
         </div>
       ) : null}
+
+      <div>
+        <h3 className="text-sm text-ink-muted">Processing time by step</h3>
+        <div className="mt-1">
+          <StageTimings
+            stages={((run.trace?.stages as TraceStage[] | undefined) ?? []) as TraceStage[]}
+          />
+        </div>
+      </div>
 
       <details>
         {/* Collapsed: the trace is the inspector's job, and a wall of JSON on

@@ -306,6 +306,18 @@ class QueryRunSummary(BaseModel):
     intent: str | None
     chat_model: str | None
     total_ms: float | None
+    #: Which stage dominated this run, so "why was it slow" is answerable while
+    #: scanning rather than only after opening the row. The answer is not always
+    #: the same one — reranking dominated with a local chat model, generation
+    #: dominates with a hosted one.
+    slowest_stage: str | None
+    slowest_ms: float | None
+    #: Every step's duration, keyed by stage name, so the log can give each step
+    #: its own column. Carried on the *summary* rather than left to the detail
+    #: because the question it answers — "is this step slow on every query or
+    #: just this one" — is a comparison down a column, and a per-run detail view
+    #: structurally cannot answer it.
+    stage_ms: dict[str, float]
     dropped_count: int
     kept_count: int
     created_at: datetime
@@ -338,8 +350,34 @@ def _generate_stage(trace: dict[str, Any]) -> dict[str, Any]:
     return {}
 
 
+def _stage_ms(trace: dict[str, Any]) -> dict[str, float]:
+    """Duration per stage. Later stages of a repeated name win, which only
+    happens for the relaxed-retry retrievers, and those carry a distinct
+    ``:relaxed`` suffix — so in practice nothing collides."""
+    return {
+        str(stage.get("stage")): round(float(stage.get("took_ms") or 0.0), 2)
+        for stage in trace.get("stages", []) or []
+        if stage.get("took_ms") is not None
+    }
+
+
+def _slowest_stage(trace: dict[str, Any]) -> tuple[str | None, float | None]:
+    """The stage that took longest. ``None`` when a run recorded no timings."""
+    timed = [
+        (str(stage.get("stage")), float(stage.get("took_ms") or 0.0))
+        for stage in trace.get("stages", []) or []
+        if stage.get("took_ms") is not None
+    ]
+    if not timed:
+        return None, None
+    name, took = max(timed, key=lambda pair: pair[1])
+    return name, round(took, 1)
+
+
 def _summarise(run: Any) -> QueryRunSummary:
-    output = _generate_stage(run.trace or {}).get("output") or {}
+    trace = run.trace or {}
+    output = _generate_stage(trace).get("output") or {}
+    slowest_stage, slowest_ms = _slowest_stage(trace)
     answer = run.answer or None
     return QueryRunSummary(
         id=run.id,
@@ -351,6 +389,9 @@ def _summarise(run: Any) -> QueryRunSummary:
         intent=(run.router_output or {}).get("intent"),
         chat_model=run.chat_model,
         total_ms=(run.trace or {}).get("total_ms"),
+        slowest_stage=slowest_stage,
+        slowest_ms=slowest_ms,
+        stage_ms=_stage_ms(trace),
         dropped_count=len(output.get("dropped") or []),
         kept_count=len(output.get("kept") or []),
         created_at=run.created_at,
@@ -403,6 +444,10 @@ class ModelInfo(BaseModel):
     size_gb: float
     parameter_size: str | None = None
     capabilities: list[str] = Field(default_factory=list)
+    #: "openrouter" or "ollama". The roles no longer live in one place
+    #: (DECISIONS 2026-08-06-02), so the panel must not offer a hosted model for
+    #: the embed role or bge-m3 for chat.
+    provider: str = "ollama"
 
 
 class ModelsResponse(BaseModel):
@@ -415,7 +460,10 @@ class ModelsResponse(BaseModel):
     reranker_loaded: bool
     running: list[dict[str, Any]]
     indexed_documents: int
+    #: True only when *both* providers answered. Kept under the original name so
+    #: the §10 banner contract does not change; ``providers`` says which is down.
     ollama_reachable: bool
+    providers: dict[str, bool]
 
 
 @router.get("/models", response_model=ModelsResponse)
@@ -430,6 +478,7 @@ def get_models(admin: AdminDep, container: ContainerDep, db: DbDep) -> Any:
                 size_gb=round(m.get("size", 0) / 1e9, 2),
                 parameter_size=(m.get("details") or {}).get("parameter_size"),
                 capabilities=m.get("capabilities") or [],
+                provider=m.get("provider", "ollama"),
             )
             for m in sorted(models, key=lambda m: m["name"])
         ],
@@ -442,6 +491,10 @@ def get_models(admin: AdminDep, container: ContainerDep, db: DbDep) -> Any:
         running=container.running_models(),
         indexed_documents=DocumentRepo(db).count(),
         ollama_reachable=reachable,
+        providers={
+            "openrouter": any(m.get("provider") == "openrouter" for m in models),
+            "ollama": any(m.get("provider") == "ollama" for m in models),
+        },
     )
 
 
@@ -487,12 +540,29 @@ def set_models(
                 ),
             )
 
+    # Which provider serves which role. Telling an admin to `ollama pull
+    # deepseek/deepseek-v4-flash-0731` would send them after a model that does
+    # not exist locally and never will.
+    provider_of = {m["name"]: m.get("provider", "ollama") for m in models}
     for role in ("chat", "router", "embed"):
         name = getattr(payload, role)
-        if name and available and name not in available:
+        if not name or not available:
+            continue
+        if name not in available:
             raise HTTPException(
                 status_code=422,
-                detail=f"{name!r} is not pulled in Ollama. Run: ollama pull {name}",
+                detail=(
+                    f"{name!r} is not available. Pull it with `ollama pull {name}`, "
+                    "or pick a model OpenRouter serves."
+                ),
+            )
+        if role == "embed" and provider_of.get(name) != "ollama":
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"{name!r} is hosted on OpenRouter, which serves no embedding "
+                    "models. The embed role must be an Ollama model."
+                ),
             )
 
     # system_config is the authoritative store; the container caches whatever

@@ -173,8 +173,10 @@ class TestConfigCompleteness:
     def test_the_operator_decisions_are_the_seeded_values(self, db_session):
         rows = dict(db_session.execute(text("SELECT key, value FROM system_config")).all())
         assert rows["lgu_name"] == "City of Butuan"
-        assert rows["chat_model"] == "llama3.1:8b"
-        assert rows["router_model"] == "llama3.2:1b"
+        # Chat and router moved to OpenRouter (DECISIONS 2026-08-06-02);
+        # embeddings stayed on Ollama because OpenRouter serves none.
+        assert rows["chat_model"] == "deepseek/deepseek-v4-flash-0731"
+        assert rows["router_model"] == "deepseek/deepseek-v4-flash-0731"
         assert rows["embed_model"] == "bge-m3:latest"
         assert rows["effectivity_policy"] == "immediate"
         # Tuned down from the §12 default of 8 (DECISIONS 2026-08-05-13).
@@ -191,7 +193,7 @@ class TestHealth:
 
     def test_health_reports_each_component(self, client):
         names = {c["name"] for c in client.get("/api/health").json()["components"]}
-        assert names == {"database", "embed_dim", "admin_auth"}
+        assert names == {"database", "embed_dim", "admin_auth", "openrouter"}
 
     def test_health_confirms_the_dimension_matches(self, client):
         components = {c["name"]: c for c in client.get("/api/health").json()["components"]}
@@ -238,3 +240,40 @@ class TestConfigIsAuthoritative:
         container = Container(settings=app.state.settings)
         ConfigRepo(db_session).set("chat_model", "swapped-model")
         assert container.roles_for(db_session).chat == "swapped-model"
+
+
+class TestTheRerankerPreloadStaysOutOfTests:
+    """§5.1: no test may load a HuggingFace model.
+
+    The startup preload does exactly that, and briefly did — it took the suite
+    from 12s to 8m21s, with 11.6s of model loading in the *setup* of every test
+    that built an app. Caught by watching the suite clock, not by a failure,
+    which is why it is asserted here.
+    """
+
+    def test_the_preload_is_off_under_test_settings(self, api_settings):
+        assert api_settings.preload_reranker is False
+
+    def test_the_environment_disables_it_too(self):
+        import os
+
+        assert os.environ.get("RERANKER_PRELOAD") == "0"
+
+    def test_it_defaults_on_so_production_still_gets_it(self):
+        from app.settings import Settings
+
+        assert Settings().preload_reranker is True
+
+    def test_running_the_lifespan_does_not_load_the_model(self, api_settings, engine):
+        """The real guard, through the real path.
+
+        The preload lives in the lifespan, so only entering it proves anything.
+        With the setting on, this line would pull 2.2 GB from HuggingFace.
+        """
+        from fastapi.testclient import TestClient
+
+        from app.main import create_app
+
+        app = create_app(api_settings)
+        with TestClient(app):
+            assert app.state.container.reranker_loaded is False

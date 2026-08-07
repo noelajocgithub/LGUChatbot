@@ -9,6 +9,7 @@ That single object is why troubleshooting this app does not require a debugger.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field, is_dataclass
 from typing import Any
 
@@ -33,6 +34,15 @@ class Trace:
 
     query_id: str
     stages: list[StageTrace] = field(default_factory=list)
+    #: Called with each stage as it completes. This is what lets the user
+    #: surface report progress live without any stage knowing it is being
+    #: watched — every stage already calls :meth:`add`, so the hook needs no
+    #: new instrumentation anywhere in the pipeline.
+    #:
+    #: Stays pure: `core` may not perform I/O, so this is a plain callable the
+    #: adapter layer supplies. A raising listener must never break a query, so
+    #: it is called defensively.
+    on_stage: Callable[[StageTrace], None] | None = None
 
     def stage(self, name: StageName) -> StageTrace | None:
         """The first stage with this name, or None. Used heavily by tests."""
@@ -55,6 +65,13 @@ class Trace:
             notes=list(notes or []),
         )
         self.stages.append(stage)
+        if self.on_stage is not None:
+            try:
+                self.on_stage(stage)
+            except Exception:
+                # A progress listener is a convenience. Losing an event is a
+                # cosmetic failure; losing the answer is not.
+                pass
         return stage
 
     @property

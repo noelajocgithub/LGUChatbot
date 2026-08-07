@@ -13,8 +13,10 @@ import json
 import logging
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import date
+from typing import Any
 
 from app.core.assembly import AssembledContext, SectionView, assemble, render_sources
 from app.core.chunking import estimate_tokens
@@ -511,13 +513,26 @@ class QueryService:
 
     # -- entry point --------------------------------------------------------- #
 
-    def answer(self, question: str, *, today: date) -> AnswerResult:
+    def answer(
+        self,
+        question: str,
+        *,
+        today: date,
+        on_stage: Callable[[Any], None] | None = None,
+    ) -> AnswerResult:
+        """Answer a question.
+
+        ``on_stage`` is called as each pipeline stage completes, which is how
+        the streaming endpoint reports progress. It changes nothing about the
+        result — a caller that passes nothing gets exactly the previous
+        behaviour, and every existing caller does.
+        """
         # Refuse before doing any work: loading an embedding model alongside a
         # running ingest is exactly what the lock exists to prevent (§2.6).
         if self.ingest_lock is not None:
             self.ingest_lock.guard()
 
-        trace = Trace(query_id=uuid.uuid4().hex[:12])
+        trace = Trace(query_id=uuid.uuid4().hex[:12], on_stage=on_stage)
         decision = self.route(question, today=today, trace=trace)
 
         if decision.is_out_of_scope:

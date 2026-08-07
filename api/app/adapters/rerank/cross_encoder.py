@@ -39,11 +39,16 @@ class CrossEncoderReranker:
         device: str = "mps",
         max_length: int = MAX_LENGTH,
         batch_size: int = 16,
+        half_precision: bool = True,
     ) -> None:
         self.model_name = model_name
         self.device = device
         self.max_length = max_length
+        #: Measured on this machine over 88 real pairs, **larger is slower**:
+        #: 16 → 11.05s, 32 → 12.78s, 64 → 13.17s. The obvious throughput knob
+        #: turns the wrong way on MPS, so 16 stays.
         self.batch_size = batch_size
+        self.half_precision = half_precision
         self._model = None
         self._lock = threading.Lock()
 
@@ -62,11 +67,32 @@ class CrossEncoderReranker:
         with self._lock:
             if self._model is not None:
                 return self._model
+            import torch
             from sentence_transformers import CrossEncoder
 
-            logger.info("loading %s on %s", self.model_name, self.device)
+            # fp16 is the one large win available here that does not change what
+            # the model is shown. Measured over 88 real pairs: 11.05s → 4.51s
+            # (2.45x), with a **byte-identical top-5 ordering** and a maximum
+            # score delta of 3.3e-05.
+            #
+            # It is the alternative to the obvious idea — feeding the reranker
+            # fewer candidates — which measurement rejected: across 99 recorded
+            # runs the median final-top-5 member sat at fusion rank 42, and
+            # capping the input at 40 would have changed the top-3 of 36% of
+            # queries. Reranking deeply is what this stage is *for*.
+            kwargs: dict = {}
+            if self.half_precision and self.device != "cpu":
+                # CPU fp16 is emulated and slower, so this is MPS/CUDA only.
+                kwargs["model_kwargs"] = {"torch_dtype": torch.float16}
+
+            logger.info(
+                "loading %s on %s (%s)",
+                self.model_name,
+                self.device,
+                "fp16" if kwargs else "fp32",
+            )
             self._model = CrossEncoder(
-                self.model_name, max_length=self.max_length, device=self.device
+                self.model_name, max_length=self.max_length, device=self.device, **kwargs
             )
             return self._model
 

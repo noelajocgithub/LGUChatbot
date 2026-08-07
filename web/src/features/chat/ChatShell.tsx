@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Answer } from '../../components/Answer'
 import { EmptyState } from '../../components/EmptyState'
 import { IndexingBanner } from '../../components/IndexingBanner'
+import { PendingIndicator } from '../../components/PendingIndicator'
 import { SourcePanel } from '../../components/SourcePanel'
 import { api, type Source } from '../../lib/api'
 import { wordmark } from '../../design/tokens'
@@ -18,7 +19,7 @@ import { useChat } from './useChat'
 export function ChatShell() {
   const health = useQuery({ queryKey: ['health'], queryFn: api.health })
   const status = useQuery({ queryKey: ['status'], queryFn: api.status })
-  const { turns, pending, indexing, ask } = useChat()
+  const { turns, pending, indexing, progress, ask } = useChat()
   const [draft, setDraft] = useState('')
   const [selected, setSelected] = useState<Source | null>(null)
 
@@ -81,14 +82,13 @@ export function ChatShell() {
               )}
             </div>
           ))}
-          {pending ? (
-            // Quiet text placeholder, not a skeleton shimmer (§11.5).
-            <p className="text-base text-ink-muted">Searching the record…</p>
-          ) : null}
         </div>
       </main>
 
       <div className="fixed inset-x-0 bottom-0 border-t border-rule bg-paper">
+        {/* Above the composer, inside the fixed bar: the one place on the page
+            that is visible at any window height and any scroll position. */}
+        <PendingIndicator active={pending} steps={progress.steps} done={progress.done} />
         <form onSubmit={onSubmit} className="mx-auto flex max-w-chat gap-2 px-4 py-4">
           <label htmlFor="question" className="sr-only">
             Your question
@@ -98,9 +98,11 @@ export function ChatShell() {
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
             placeholder="Ask about an ordinance, a service or a fee"
-            disabled={pending}
-            className="flex-1 border border-rule bg-paper px-3 py-2 text-base
-              disabled:opacity-60"
+            /* Deliberately NOT disabled while pending. A greyed-out box is
+               indistinguishable from a broken one, and a ten-second wait is
+               long enough that someone will want to start typing the next
+               question. Only the submit is blocked, below. */
+            className="flex-1 border border-rule bg-paper px-3 py-2 text-base"
           />
           <button
             type="submit"

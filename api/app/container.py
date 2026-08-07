@@ -13,7 +13,8 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
-from app.adapters.ollama.client import OllamaChat, OllamaEmbedding
+from app.adapters.ollama.client import OllamaEmbedding
+from app.adapters.openrouter.client import OpenRouterChat
 from app.adapters.parsers.registry import ParserRegistry
 from app.adapters.parsers.vlm_json import OverrideStore
 from app.adapters.postgres.catalog_retriever import PgCatalogRetriever
@@ -120,37 +121,73 @@ class Container:
             keep_alive=KEEP_ALIVE["embed_ingest" if for_ingest else "embed_interactive"],
         )
 
-    def chat(self, model: str | None = None) -> OllamaChat:
-        return OllamaChat(
+    def chat(self, model: str | None = None) -> OpenRouterChat:
+        """Hosted (DECISIONS 2026-08-06-02). No keep-alive — nothing is resident."""
+        return OpenRouterChat(
             model or self.roles.chat,
-            host=self.settings.ollama_host,
-            keep_alive=KEEP_ALIVE["chat"],
+            api_key=self.settings.openrouter_api_key or "",
+            host=self.settings.openrouter_host,
         )
 
-    def router_chat(self, model: str | None = None) -> OllamaChat:
-        return OllamaChat(
+    def router_chat(self, model: str | None = None) -> OpenRouterChat:
+        return OpenRouterChat(
             model or self.roles.router,
-            host=self.settings.ollama_host,
-            keep_alive=KEEP_ALIVE["router"],
+            api_key=self.settings.openrouter_api_key or "",
+            host=self.settings.openrouter_host,
         )
 
-    # -- Ollama introspection ------------------------------------------------ #
+    # -- provider introspection ---------------------------------------------- #
     #
     # Routed through the container rather than called from the route, so tests
     # can substitute it. A route that reaches into an adapter directly cannot be
-    # tested without the daemon running, which §5.1 forbids outright.
+    # tested without the daemon running, which §5.1 forbids outright — and that
+    # now covers OpenRouter too: no test may make a billed call.
 
     def available_models(self) -> tuple[list[dict[str, Any]], bool]:
-        """``(models, reachable)``. Never raises — §10 wants a banner, not a 500."""
-        from app.adapters.ollama.client import OllamaError, list_models
+        """``(models, reachable)`` across **both** providers.
+
+        The two roles now live in different places, so one list would let an
+        admin assign a hosted model to the embed role or bge-m3 to chat. Each
+        entry carries its ``provider`` and the panel filters on it.
+
+        Never raises — §10 wants a banner, not a 500 — and one provider being
+        down must not hide the other's models.
+        """
+        from app.adapters.ollama.client import OllamaError
+        from app.adapters.ollama.client import list_models as ollama_models
+        from app.adapters.openrouter.client import (
+            OpenRouterError,
+        )
+        from app.adapters.openrouter.client import (
+            list_models as openrouter_models,
+        )
+
+        models: list[dict[str, Any]] = []
+        reachable = True
 
         try:
-            return list_models(self.settings.ollama_host), True
+            for entry in openrouter_models(
+                self.settings.openrouter_host, self.settings.openrouter_api_key
+            ):
+                models.append({**entry, "provider": "openrouter"})
+        except OpenRouterError:
+            reachable = False
+
+        try:
+            for entry in ollama_models(self.settings.ollama_host):
+                models.append({**entry, "provider": "ollama"})
         except OllamaError:
-            return [], False
+            reachable = False
+
+        return models, reachable
 
     def running_models(self) -> list[dict[str, Any]]:
-        """`ollama ps` for the live memory panel (§2.6)."""
+        """``ollama ps`` for the live memory panel (§2.6).
+
+        Still meaningful, and still only about Ollama: the embedding model is
+        the one thing left that occupies local memory. A hosted model is
+        resident nowhere and correctly never appears here.
+        """
         from app.adapters.ollama.client import running_models
 
         return running_models(self.settings.ollama_host)

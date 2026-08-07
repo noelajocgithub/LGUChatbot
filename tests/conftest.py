@@ -46,11 +46,26 @@ def _test_environment() -> Iterator[None]:
             "SESSION_SECRET",
             "ADMIN_USERNAME",
             "ADMIN_PASSWORD_HASH",
+            "OPENROUTER_API_KEY",
+            "RERANKER_PRELOAD",
         )
     }
     os.environ["DATABASE_URL"] = _test_database_url()
     os.environ["EMBED_DIM"] = TEST_EMBED_DIM
     os.environ["APP_ENV"] = "test"
+    # §5.1: no test may load a HuggingFace model. The startup preload would,
+    # and did — it took the suite from 12s to 8m21s before this was set.
+    os.environ["RERANKER_PRELOAD"] = "0"
+    # Chat and routing are hosted (DECISIONS 2026-08-06-02), so settings treat a
+    # missing key as a configuration problem and /api/health goes red. A dummy
+    # value keeps the suite testing what it means to test.
+    #
+    # **No test may spend money.** §5.1 forbade tests calling Ollama or
+    # HuggingFace; that now extends to OpenRouter. Every test uses `ScriptedChat`
+    # or a stubbed transport, and this key is deliberately invalid so that a test
+    # which somehow reached the network would fail loudly on a 401 rather than
+    # quietly billing the operator.
+    os.environ["OPENROUTER_API_KEY"] = "test-key-not-valid-for-real-calls"
 
     from app.settings import get_settings
 
@@ -174,6 +189,11 @@ def api_settings(admin_credentials):
         database_url=_test_database_url(),
         embed_dim=int(TEST_EMBED_DIM),
         app_env="test",
+        # Constructed directly rather than from the environment, so the dummy
+        # key set in `_test_environment` does not reach it. Deliberately not a
+        # real key — see the note there.
+        openrouter_api_key="test-key-not-valid-for-real-calls",
+        preload_reranker=False,
     )
     object.__setattr__(settings, "problems", settings.validate())
     return settings

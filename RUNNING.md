@@ -1,8 +1,11 @@
 # How to Run the App
 
-Everything runs locally. No Docker, no cloud services, no internet at query
-time. Two processes (API + frontend) on top of three local services (Postgres,
-Ollama, and a cached cross-encoder).
+Two processes (API + frontend) on top of three local services (Postgres,
+Ollama, and a cached cross-encoder) plus one hosted one.
+
+**Chat and routing run on OpenRouter and need the internet**
+(DECISIONS 2026-08-06-02). Everything else — indexing, embeddings, keyword and
+reference search, reranking — is local. No Docker.
 
 Written 2026-08-06 against the current `Makefile`, `.env.example` and
 `api/scripts/probe_env.py`.
@@ -42,7 +45,9 @@ Everything below is the first-time setup and the detail behind those commands.
 | **uv** | Creates the venv, installs deps | `uv --version` |
 | **Node 18+** | Vite frontend | `node --version` |
 | **PostgreSQL 16+** (Homebrew) | `pgvector`, `pg_trgm`, `unaccent` | `pg_isready` |
-| **Ollama** | Serves all three models | `ollama list` |
+| **Ollama** | Serves **embeddings only** | `ollama list` |
+| **OpenRouter key** | Chat and routing (hosted) | key at <https://openrouter.ai/keys> |
+| **Internet** | Chat and routing only | — |
 | **~16 GB RAM** | See §7 on the memory budget | — |
 | **~5 GB free disk** | Reranker 2.2 GB + models | `df -h .` |
 
@@ -56,17 +61,29 @@ brew services start postgresql@16
 `pgvector` must be installed against the *same* Postgres that's running.
 If `CREATE EXTENSION vector` fails during migration, that's the mismatch.
 
-### Pull the models
+### Where each model runs
+
+Chat and routing moved to OpenRouter (DECISIONS 2026-08-06-02). Embeddings and
+reranking did **not**, because OpenRouter serves no embedding models and has no
+rerank endpoint. So this is a hybrid, and Ollama is still required:
+
+| Role | Runs on | Model |
+|---|---|---|
+| chat | OpenRouter | `deepseek/deepseek-v4-flash-0731` |
+| router | OpenRouter | `deepseek/deepseek-v4-flash-0731` |
+| embed | **Ollama, locally** | `bge-m3` (1024-dim) |
+| rerank | **local** cross-encoder | `BAAI/bge-reranker-v2-m3` |
 
 ```bash
-ollama pull bge-m3          # embeddings, 1024-dim
-ollama pull llama3.1:8b     # chat / answer generation
-ollama pull llama3.2:1b     # router, metadata extraction, catalogue mapping
+ollama pull bge-m3          # embeddings — still needed
 ollama serve                # leave running, or use the menu-bar app
 ```
 
-These are the roles set in [config.py](api/app/config.py). You can reassign them
-later from the admin UI without a restart — see §6.3.
+`llama3.1:8b` and `llama3.2:1b` are no longer used and can be removed if you
+want the disk back. Keep them if you may revert — see §8.
+
+You can reassign roles from the admin UI without a restart (§6.3). The panel
+only offers hosted models for chat and router, and only local ones for embed.
 
 ---
 
@@ -99,8 +116,8 @@ make install-reranker
 ```
 
 This pulls `torch` and `sentence-transformers`, then downloads and caches
-`BAAI/bge-reranker-v2-m3` from HuggingFace. **This is the only step that needs
-the internet.** After it completes, everything runs offline.
+`BAAI/bge-reranker-v2-m3` from HuggingFace. This was the only setup step needing
+the internet; chat and routing now need it at *query* time too.
 
 Deliberately not in `make install` — it's a large download you should choose
 knowingly, and the rest of the setup works without it.
@@ -111,7 +128,10 @@ knowingly, and the rest of the setup works without it.
 cp .env.example .env
 ```
 
-Then fill in the three blanks:
+Then fill in the blanks. **`OPENROUTER_API_KEY` is one of them** — get a key
+from <https://openrouter.ai/keys>. Without it the app still boots, ingest and
+keyword search still work, but chat and routing fail and `/api/health` reports
+the `openrouter` component as down.
 
 ```bash
 make hash-password    # prompts for a password, writes ADMIN_PASSWORD_HASH into .env
@@ -191,16 +211,21 @@ flowchart LR
     B -->|"/ and /admin"| VITE["Vite dev server<br/>index.html · admin.html"]
 
     API --> PG[("PostgreSQL<br/>lgu_kb")]
+    API --> OR["OpenRouter<br/>openrouter.ai · INTERNET"]
     API --> OL["Ollama<br/>127.0.0.1:11434"]
     API --> RR["Cross-encoder<br/>in-process, MPS"]
 
-    OL --> M1["llama3.1:8b · chat"]
-    OL --> M2["llama3.2:1b · router"]
+    OR --> M1["deepseek-v4-flash-0731<br/>chat + router"]
     OL --> M3["bge-m3 · embeddings"]
 
     style API fill:#e8e6ff,stroke:#6b5fd6
     style VITE fill:#e8e6ff,stroke:#6b5fd6
+    style OR fill:#ffe6e6,stroke:#d65f5f
+    style M1 fill:#ffe6e6,stroke:#d65f5f
 ```
+
+The red path is the only one that leaves this machine — and every question a
+citizen types travels it.
 
 Vite proxies `/api` to :8000, so the browser only ever talks to :5173. The API
 serves no HTML.
@@ -295,6 +320,11 @@ names the problem beats a process that won't start. Components:
 | `database` | Postgres unreachable or migrations not run |
 | `embed_dim` | `EMBED_DIM` in `.env` ≠ the value stored in `system_config` |
 | `admin_auth` | `ADMIN_PASSWORD_HASH` or `SESSION_SECRET` missing/malformed |
+| `openrouter` | `OPENROUTER_API_KEY` missing — chat and routing cannot run |
+
+`openrouter` is deliberately its own component rather than folded into
+`admin_auth`: "the admin login works but chat cannot run" is a different failure
+with a different remedy.
 
 **`embed_dim` is a hard failure, not a warning.** A dimension mismatch silently
 corrupts the HNSW index, so it's surfaced as a failed component.
@@ -416,7 +446,11 @@ held only for the length of a bulk ingest (`"10m"`); chat holds 5m, the router
 | `CREATE EXTENSION vector` fails on migrate | `pgvector` built against a different Postgres | `brew install pgvector`, then restart Postgres |
 | Health shows `embed_dim` failed | `.env` and `system_config` disagree | Set `EMBED_DIM=1024` in `.env`; if the index was built at another dimension, re-migrate and re-ingest |
 | Health shows `admin_auth` failed | Missing hash or secret | `make hash-password`, `make session-secret` |
-| Probe: `ollama unreachable` | Daemon not running | `ollama serve` |
+| Probe: `ollama unreachable` | Daemon not running | `ollama serve` — still needed for embeddings |
+| Chat fails, `401` in the log | Bad or missing OpenRouter key | Check `OPENROUTER_API_KEY` in `.env` |
+| Chat fails, `402` in the log | OpenRouter account out of credit | Top up the account |
+| Chat fails, `429` in the log | Rate-limited | Retry, or raise the account limit |
+| Chat fails offline, search still works | Expected — chat and routing are hosted | Restore internet |
 | Empty or nonsense answers | Model role points at a model that isn't installed | `ollama list`, then fix roles in admin → **models** |
 | Chat returns **409** | An ingest job is running | Wait — this is deliberate, see §4 |
 | Reranker step errors | `torch`/`sentence-transformers` missing, or model not cached | `make install-reranker` |
@@ -456,6 +490,13 @@ Two fixtures are deliberately constrained and must not be ingested:
 `philippines_lgu_fixture_gate1.txt` is a **different LGU** (Passi, Iloilo) and is
 a TXT-parser fixture only; `service_catalog_fee_data.csv` prices in **USD** and
 lists this software's internals, so it is a column-mapping fixture only.
+
+**Resident questions leave this machine.** Chat and routing are hosted, so
+every question typed into the chat box is sent to OpenRouter in plaintext, and
+the admin query log retains them locally as well. For a public LGU service that
+needs a privacy notice and a retention policy. Reverting is possible —
+`alembic downgrade` on migration `0004` restores the local model names, and
+`llama3.1:8b` / `llama3.2:1b` would need to be pulled again.
 
 **This is not hardened for public exposure.** It binds to localhost, has a
 single hardcoded admin account, and serves the OpenAPI schema in development.
