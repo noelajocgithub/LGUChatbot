@@ -1068,6 +1068,52 @@ local names, so a deliberate operator choice is never overwritten.
 * **Reverting is a migration, not a code change.** `downgrade()` on 0004 puts
   the local model names back.
 
+**2026-08-07-01 — The chat UI moves from the institutional §11 direction to a
+contemporary assistant aesthetic. Operator instruction.**
+
+§11 specified "institutional, quiet, document-forward… a government reference
+tool. Its credibility comes from looking like a well-made public record system,
+not a consumer AI product", with status as "rubber-stamped marks", hairline
+rules, a serif display face and **no shadows on cards**. The operator asked for
+the opposite: one sans typeface, a flat type scale, generous leading, elevated
+cards with soft shadows, and pill badges. Recorded rather than left to
+contradict the spec.
+
+**What changed.** Inter everywhere (the IBM Plex Serif display face is gone — a
+title in a different family *and* a much larger size read as a marketing page).
+The type scale flattened from 12/13/14/16/20/26/34 to 12/13/15/16/18/20/24, so
+hierarchy is carried by weight and spacing rather than size; body leading rose
+to 1.7. Radius 4px → 12px, plus real card shadows. The provenance rail was
+removed, the modal source slide-over became a non-modal right panel titled
+"Referenced Ordinances & Sources", and nine checklist rows became one
+"Thinking Process" accordion.
+
+**What deliberately did not change, because it is substance rather than style:**
+
+* **A lapsed source is still unmissable.** That was the rail's whole purpose.
+  It now lives in two better places — the citation chip carries the status on
+  its face, so it is legible without hovering, and the panel lists it in full.
+  Both are asserted by test, with a comment saying the rail's obligation was
+  carried forward rather than dropped.
+* **Status still has its own colour**, four distinct families across six
+  statuses, asserted so two statuses can never collapse into one appearance.
+* **Monospace still means "identifier"** — source IDs, reference numbers,
+  section paths, dates.
+* **Still no progress bar.** Generation is ~69% of a query and is one step, so a
+  bar would race to a third and freeze, which reads as hung.
+
+**Accessibility notes, since polish is where this usually goes wrong.** The
+tooltip opens on focus as well as hover and closes on Escape; it uses
+`aria-describedby` rather than `aria-label`, so the chip is still announced as
+"S1" with the ordinance as its description. The source panel is an `aside`, not
+a dialog — `aria-modal` traps focus and dims the page, and the point of the
+panel is to read the answer *and* its sources at once. Every transition sits
+under the existing global `prefers-reduced-motion` rule.
+
+Scope was chat only (operator's choice). The admin inherits the new typography
+and pill badges through shared components; its table-dense layout is untouched,
+because dense is correct there.
+
 ---
 
 ## Open — awaiting operator input

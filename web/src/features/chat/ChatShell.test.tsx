@@ -83,10 +83,10 @@ describe('ChatShell', () => {
     await userEvent.type(screen.getByLabelText('Your question'), 'business permit fee')
     await userEvent.click(screen.getByRole('button', { name: 'Ask' }))
     expect(await screen.findByTestId('answer')).toHaveTextContent('five hundred pesos')
-    expect(screen.getByTestId('rail-stamp-S1')).toBeInTheDocument()
+    expect(screen.getByTestId('citation-S1')).toBeInTheDocument()
   })
 
-  it('shows the waiting indicator at the composer while a question is in flight', async () => {
+  it('shows the thinking accordion while a question is in flight', async () => {
     // The whole point of the change: the indicator must be reachable without
     // scrolling. It now lives inside the fixed composer bar, so its presence
     // there is the assertion — a transcript-area indicator passed the old
@@ -98,8 +98,8 @@ describe('ChatShell', () => {
     await userEvent.type(screen.getByLabelText('Your question'), 'business permit fee')
     await userEvent.click(screen.getByRole('button', { name: 'Ask' }))
 
-    const indicator = await screen.findByTestId('pending-indicator')
-    expect(indicator).toHaveTextContent(/understanding the question/i)
+    const thinking = await screen.findByTestId('thinking-process')
+    expect(thinking).toHaveTextContent(/understanding the question/i)
     held.release()
   })
 
@@ -114,7 +114,7 @@ describe('ChatShell', () => {
     await userEvent.type(field, 'business permit fee')
     await userEvent.click(screen.getByRole('button', { name: 'Ask' }))
 
-    await screen.findByTestId('pending-indicator')
+    await screen.findByTestId('thinking-process')
     expect(field).not.toBeDisabled()
     expect(screen.getByRole('button', { name: 'Ask' })).toBeDisabled()
     held.release()
@@ -148,7 +148,7 @@ describe('ChatShell', () => {
     await userEvent.type(screen.getByLabelText('Your question'), 'permit')
     await userEvent.click(screen.getByRole('button', { name: 'Ask' }))
     await screen.findByTestId('answer')
-    await userEvent.click(screen.getByTestId('chip-0-S1'))
+    await userEvent.click(screen.getByTestId('citation-S1'))
     expect(await screen.findByTestId('source-panel')).toHaveTextContent('6815-2023')
   })
 

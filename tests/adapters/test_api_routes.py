@@ -637,3 +637,137 @@ class TestChatStream:
         client.post("/api/chat/stream", json={"message": "business permit fee"})
         after = db_session.scalar(select(func.count()).select_from(db.QueryRun))
         assert after == before + 1
+
+
+class TestReset:
+    """Blanking the content stores for a pilot.
+
+    There is no undo and no backup, so the tests care most about the ways this
+    could destroy something it was never asked to: configuration, credentials,
+    or a store the operator did not tick.
+    """
+
+    def test_the_preview_deletes_nothing(self, admin_client, container, indexed):
+        before = admin_client.get("/api/admin/documents").json()
+        body = admin_client.get("/api/admin/reset").json()
+        assert body["counts"]["documents"] == 1
+        assert body["phrase"] == "delete all data"
+        assert len(admin_client.get("/api/admin/documents").json()) == len(before)
+
+    def test_the_wrong_phrase_deletes_nothing(self, admin_client, container, indexed):
+        response = admin_client.post("/api/admin/reset", json={"documents": True, "confirm": "yes"})
+        assert response.status_code == 409
+        assert "Nothing was deleted" in response.json()["detail"]
+        assert len(admin_client.get("/api/admin/documents").json()) == 1
+
+    def test_no_phrase_at_all_deletes_nothing(self, admin_client, container, indexed):
+        assert admin_client.post("/api/admin/reset", json={"documents": True}).status_code == 409
+        assert len(admin_client.get("/api/admin/documents").json()) == 1
+
+    def test_selecting_nothing_is_refused(self, admin_client, container, indexed):
+        """An empty reset that reported success would read as "it worked"."""
+        response = admin_client.post("/api/admin/reset", json={"confirm": "delete all data"})
+        assert response.status_code == 422
+        assert len(admin_client.get("/api/admin/documents").json()) == 1
+
+    def test_clearing_documents_removes_chunks_and_therefore_vectors(
+        self, admin_client, container, indexed, db_session
+    ):
+        from sqlalchemy import func, select
+
+        from app.adapters.postgres import models as db
+
+        assert db_session.scalar(select(func.count()).select_from(db.Chunk)) > 0
+        response = admin_client.post(
+            "/api/admin/reset", json={"documents": True, "confirm": "delete all data"}
+        )
+        assert response.status_code == 200
+        db_session.expire_all()
+        assert db_session.scalar(select(func.count()).select_from(db.Chunk)) == 0
+        assert db_session.scalar(select(func.count()).select_from(db.Section)) == 0
+        assert db_session.scalar(select(func.count()).select_from(db.Document)) == 0
+
+    def test_it_reports_what_it_removed(self, admin_client, container, indexed):
+        body = admin_client.post(
+            "/api/admin/reset", json={"documents": True, "confirm": "delete all data"}
+        ).json()
+        assert body["deleted"]["documents"] == 1
+        assert body["deleted"]["chunks"] > 0
+
+    def test_configuration_and_credentials_survive(self, admin_client, container, indexed):
+        """The reset must never log the operator out or revert model roles."""
+        before = admin_client.get("/api/admin/config").json()["values"]
+        admin_client.post(
+            "/api/admin/reset",
+            json={
+                "documents": True,
+                "catalog": True,
+                "query_log": True,
+                "confirm": "delete all data",
+            },
+        )
+        assert admin_client.get("/api/admin/whoami").status_code == 200
+        assert admin_client.get("/api/admin/config").json()["values"] == before
+
+    def test_an_unticked_store_is_left_alone(self, admin_client, container, indexed, db_session):
+        """Clearing documents must not take the query log with it."""
+        from sqlalchemy import func, select
+
+        from app.adapters.postgres import models as db
+
+        admin_client.post("/api/chat", json={"message": "business permit fee"})
+        db_session.expire_all()
+        runs = db_session.scalar(select(func.count()).select_from(db.QueryRun))
+        assert runs > 0
+        admin_client.post(
+            "/api/admin/reset", json={"documents": True, "confirm": "delete all data"}
+        )
+        db_session.expire_all()
+        assert db_session.scalar(select(func.count()).select_from(db.QueryRun)) == runs
+
+    def test_a_superseded_document_does_not_block_the_delete(
+        self, admin_client, container, db_session
+    ):
+        """`documents.superseded_by_id` is self-referential; a naive DELETE
+        fails on the row another surviving row still points at."""
+        from sqlalchemy import func, select
+
+        from app.adapters.postgres import models as db
+
+        old = db.Document(
+            title="old",
+            source_filename="a.json",
+            content_hash="h1",
+            mime_type="application/json",
+            doc_type="ordinance",
+            status="superseded",
+            metadata_source="pipeline",
+            raw_text="x",
+        )
+        new = db.Document(
+            title="new",
+            source_filename="b.json",
+            content_hash="h2",
+            mime_type="application/json",
+            doc_type="ordinance",
+            status="active",
+            metadata_source="pipeline",
+            raw_text="y",
+        )
+        db_session.add_all([old, new])
+        db_session.flush()
+        old.superseded_by_id = new.id
+        db_session.commit()
+
+        response = admin_client.post(
+            "/api/admin/reset", json={"documents": True, "confirm": "delete all data"}
+        )
+        assert response.status_code == 200, response.text
+        db_session.expire_all()
+        assert db_session.scalar(select(func.count()).select_from(db.Document)) == 0
+
+    def test_reset_is_admin_only(self, client, container):
+        assert (
+            client.post("/api/admin/reset", json={"confirm": "delete all data"}).status_code == 401
+        )
+        assert client.get("/api/admin/reset").status_code == 401

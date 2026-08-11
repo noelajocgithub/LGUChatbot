@@ -71,7 +71,7 @@ export function RerankInspector({ before, after, reranker }: RerankInspectorProp
                   key={`in-${row.chunk_id}-${row.rank}`}
                   data-testid={`rerank-in-${row.chunk_id}`}
                   data-survived={survived}
-                  style={{ transitionDuration: `${motion.rerankRowMs}ms` }}
+                  style={{ transitionDuration: `${motion.baseMs}ms` }}
                   className={`flex items-baseline gap-2 font-mono text-xs transition-opacity
                     ${survived ? 'text-ink' : 'text-ink-muted opacity-40'}
                     ${entered ? 'opacity-100' : 'opacity-0'}`}

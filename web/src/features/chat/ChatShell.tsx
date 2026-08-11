@@ -1,10 +1,11 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { PanelRight } from 'lucide-react'
 import { Answer } from '../../components/Answer'
 import { EmptyState } from '../../components/EmptyState'
 import { IndexingBanner } from '../../components/IndexingBanner'
-import { PendingIndicator } from '../../components/PendingIndicator'
 import { SourcePanel } from '../../components/SourcePanel'
+import { ThinkingProcess } from '../../components/ThinkingProcess'
 import { api, type Source } from '../../lib/api'
 import { wordmark } from '../../design/tokens'
 import { useChat } from './useChat'
@@ -21,36 +22,65 @@ export function ChatShell() {
   const status = useQuery({ queryKey: ['status'], queryFn: api.status })
   const { turns, pending, indexing, progress, ask } = useChat()
   const [draft, setDraft] = useState('')
-  const [selected, setSelected] = useState<Source | null>(null)
+  const [asked, setAsked] = useState('')
+  const [panelOpen, setPanelOpen] = useState(false)
+  const [focused, setFocused] = useState<Source | null>(null)
 
   const lgu = health.data?.lgu_name ?? 'City of Butuan'
   // Only once status has actually loaded: telling the user nothing is indexed
   // while still checking is both wrong and briefly alarming.
   const empty = status.isSuccess && status.data.document_count === 0
 
+  // The panel always shows the most recent answer's sources. Anything else
+  // lets the list and the answer on screen disagree.
+  const latest = [...turns].reverse().find((turn) => turn.answer)?.answer
+  const sources = latest?.sources ?? []
+
   function onSubmit(event: React.FormEvent) {
     event.preventDefault()
+    if (!draft.trim()) return
+    setAsked(draft.trim())
     void ask(draft)
     setDraft('')
   }
 
+  function openSource(source: Source) {
+    setFocused(source)
+    setPanelOpen(true)
+  }
+
   return (
     <div className="min-h-screen bg-page">
-      <header className="border-b border-rule bg-paper">
-        <div className="mx-auto flex max-w-chat items-baseline gap-2 px-4 py-4">
-          <span className="font-display text-md text-ink">{lgu}</span>
-          <span className="text-base text-ink-muted">{wordmark.text}</span>
+      <header className="sticky top-0 z-10 border-b border-rule bg-paper">
+        <div className="mx-auto flex max-w-chat items-center justify-between gap-3 px-5 py-3.5">
+          <div className="flex items-baseline gap-2">
+            <span className="text-base font-semibold text-ink">{lgu}</span>
+            <span className="text-sm text-ink-muted">{wordmark.text}</span>
+          </div>
+          {sources.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => setPanelOpen(!panelOpen)}
+              aria-expanded={panelOpen}
+              data-testid="toggle-sources"
+              className="flex items-center gap-1.5 rounded-sm px-2 py-1 text-sm text-ink-muted
+                transition-colors duration-fast hover:bg-page hover:text-ink"
+            >
+              <PanelRight size={16} />
+              Sources
+            </button>
+          ) : null}
         </div>
       </header>
 
-      <main className="mx-auto max-w-chat px-4 pb-40 pt-6">
+      <main className="mx-auto max-w-chat px-5 pb-44 pt-8">
         {indexing ? (
           <div className="mb-6">
             <IndexingBanner progress={indexing.progress} filename={indexing.filename} />
           </div>
         ) : null}
 
-        {turns.length === 0 ? (
+        {turns.length === 0 && !pending ? (
           empty ? (
             <EmptyState
               title="Nothing is indexed yet"
@@ -67,29 +97,49 @@ export function ChatShell() {
           )
         ) : null}
 
-        <div className="space-y-10">
+        <div className="space-y-8">
           {turns.map((turn, index) => (
             <div key={index} className="space-y-4">
-              <p className="ml-auto max-w-[80%] text-right text-base text-ink-muted">
-                {turn.question}
-              </p>
+              {/* Right-aligned, solid accent — the one place the accent fills a
+                  shape rather than tinting one. */}
+              <div className="flex justify-end">
+                <p
+                  data-testid={`question-${index}`}
+                  className="max-w-[80%] rounded-lg bg-registry px-4 py-2.5 text-base text-paper"
+                >
+                  {turn.question}
+                </p>
+              </div>
+
               {turn.answer ? (
-                <Answer answer={turn.answer} onSelectSource={setSelected} />
+                <Answer answer={turn.answer} onSelectSource={openSource} />
               ) : (
-                <p role="alert" className="text-base text-stamp-void">
+                <p
+                  role="alert"
+                  className="max-w-[85%] rounded-lg bg-stamp-void-bg px-4 py-3 text-base
+                    text-stamp-void"
+                >
                   {turn.error}
                 </p>
               )}
             </div>
           ))}
+
+          {pending ? (
+            <div className="space-y-4">
+              <div className="flex justify-end">
+                <p className="max-w-[80%] rounded-lg bg-registry px-4 py-2.5 text-base text-paper">
+                  {asked}
+                </p>
+              </div>
+              <ThinkingProcess active steps={progress.steps} done={progress.done} />
+            </div>
+          ) : null}
         </div>
       </main>
 
       <div className="fixed inset-x-0 bottom-0 border-t border-rule bg-paper">
-        {/* Above the composer, inside the fixed bar: the one place on the page
-            that is visible at any window height and any scroll position. */}
-        <PendingIndicator active={pending} steps={progress.steps} done={progress.done} />
-        <form onSubmit={onSubmit} className="mx-auto flex max-w-chat gap-2 px-4 py-4">
+        <form onSubmit={onSubmit} className="mx-auto flex max-w-chat gap-2 px-5 py-4">
           <label htmlFor="question" className="sr-only">
             Your question
           </label>
@@ -102,19 +152,27 @@ export function ChatShell() {
                indistinguishable from a broken one, and a ten-second wait is
                long enough that someone will want to start typing the next
                question. Only the submit is blocked, below. */
-            className="flex-1 border border-rule bg-paper px-3 py-2 text-base"
+            className="flex-1 rounded-md border border-rule bg-paper px-3.5 py-2.5 text-base
+              outline-none transition-colors duration-fast placeholder:text-ink-subtle
+              focus:border-registry"
           />
           <button
             type="submit"
             disabled={pending || !draft.trim()}
-            className="bg-registry px-4 py-2 text-base text-paper disabled:opacity-50"
+            className="rounded-md bg-registry px-4 py-2.5 text-base font-medium text-paper
+              transition-colors duration-fast hover:bg-registry-hover disabled:opacity-40"
           >
             Ask
           </button>
         </form>
       </div>
 
-      <SourcePanel source={selected} onClose={() => setSelected(null)} />
+      <SourcePanel
+        open={panelOpen}
+        sources={sources}
+        focusedLabel={focused?.label}
+        onClose={() => setPanelOpen(false)}
+      />
     </div>
   )
 }

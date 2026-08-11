@@ -36,7 +36,7 @@ def capture(monkeypatch):
     """Intercept the transport and record what the adapter tried to send."""
     sent: list[dict] = []
 
-    def fake_post(host, path, payload, api_key, timeout):
+    def fake_post(host, path, payload, api_key, timeout, deadline=None):
         sent.append({"host": host, "path": path, "payload": payload, "api_key": api_key})
         return sent[-1].pop("_response", None) or reply()
 
@@ -239,3 +239,43 @@ class TestListingModels:
         monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
         with pytest.raises(OpenRouterError, match="could not list"):
             list_models(api_key="test-key")
+
+
+class TestItCannotHangForever:
+    """A socket timeout is not a request timeout.
+
+    ``urlopen``'s timeout applies per socket operation. A server that trickles
+    keepalive bytes while waiting on a slow upstream resets that clock on every
+    read, so the call can hang indefinitely without ever breaching it.
+
+    This is not hypothetical: a 6 KB document sat in metadata extraction for
+    over ten minutes with the connection ESTABLISHED, holding the ingest lock —
+    and therefore blocking chat — and an open database transaction the whole
+    time.
+    """
+
+    def test_a_request_that_never_returns_is_abandoned(self, monkeypatch):
+        import time
+
+        def hang(*args, **kwargs):
+            time.sleep(30)  # longer than the deadline below
+            raise AssertionError("should have been abandoned")
+
+        monkeypatch.setattr("urllib.request.urlopen", hang)
+        client = OpenRouterChat("m", api_key="k", deadline=1)
+        started = time.monotonic()
+        with pytest.raises(OpenRouterError, match="did not respond within"):
+            client.complete("s", "u")
+        # Fails fast rather than waiting out the socket timeout.
+        assert time.monotonic() - started < 10
+
+    def test_the_error_names_the_cause_precisely(self, monkeypatch):
+        import time
+
+        monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: time.sleep(30))
+        with pytest.raises(OpenRouterError, match="socket timeout alone does not catch"):
+            OpenRouterChat("m", api_key="k", deadline=1).complete("s", "u")
+
+    def test_a_normal_response_is_unaffected(self, capture):
+        """The deadline must not add latency to the 99.9% that answer promptly."""
+        assert chat().complete("s", "u") == "hello"

@@ -37,6 +37,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.engine = engine
     app.state.session_factory = make_session_factory(engine)
     app.state.container = Container(settings=settings)
+    # Ingest progress is written on its own committed session; without this the
+    # admin's progress card cannot see a job until the upload has finished.
+    app.state.container.progress_session_factory = app.state.session_factory
 
     for problem in settings.problems:
         # Logged as a warning, not raised: /api/health must still answer and

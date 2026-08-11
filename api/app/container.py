@@ -56,6 +56,10 @@ class Container:
     lock: IngestLock = field(default_factory=IngestLock)
     clock: SystemClock = field(default_factory=SystemClock)
     _reranker: Any = None
+    #: Opens a short-lived session for committing ingest progress. Set by the
+    #: app at startup; left None in tests so nothing escapes the test
+    #: transaction.
+    progress_session_factory: Any = None
     #: Last resolved roles, so `/api/admin/models` and the probe can report them
     #: without a session. Refreshed on every request that touches config.
     roles: ModelRoles = field(default_factory=ModelRoles)
@@ -254,4 +258,8 @@ class Container:
                 max_tokens=int(config.get("chunk_max_tokens", 700)),
                 overlap_tokens=int(config.get("chunk_overlap_tokens", 60)),
             ),
+            # Job progress commits on its own session so the admin can watch an
+            # ingest while its transaction is still open. `None` in tests, which
+            # keeps every write inside the one rolled-back transaction.
+            progress_factory=self.progress_session_factory,
         )

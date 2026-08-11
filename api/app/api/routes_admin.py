@@ -14,6 +14,7 @@ from app.adapters.postgres.repositories import (
     DocumentRepo,
     JobRepo,
     QueryRunRepo,
+    ResetRepo,
 )
 from app.api.deps import AdminDep, ContainerDep, DbDep, SessionPolicyDep, SettingsDep
 from app.api.session import COOKIE_NAME, cookie_kwargs, issue
@@ -213,6 +214,10 @@ class JobOut(BaseModel):
     state: str
     stage_detail: str | None
     progress: float | None
+    #: Item counts behind the percentage, so the admin can show "370 / 598"
+    #: rather than a bar alone. Null before the count is known.
+    items_done: int | None
+    items_total: int | None
     error: str | None
     document_id: int | None
     created_at: datetime
@@ -228,6 +233,8 @@ def list_jobs(admin: AdminDep, db: DbDep) -> Any:
             state=j.state,
             stage_detail=j.stage_detail,
             progress=float(j.progress) if j.progress is not None else None,
+            items_done=j.items_done,
+            items_total=j.items_total,
             error=j.error,
             document_id=j.document_id,
             created_at=j.created_at,
@@ -275,6 +282,94 @@ def inspect(payload: InspectRequest, admin: AdminDep, container: ContainerDep, d
         dropped_claims=result.dropped_claims,
         reranker=getattr(container.reranker, "name", "unknown"),
         chat_model=result.chat_model,
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Reset — blanking the content stores so a pilot can start clean
+# --------------------------------------------------------------------------- #
+#
+# Deliberately narrow. It clears **content an operator can put back by
+# uploading**, and never configuration: model roles, tuning values and the
+# admin credentials survive. A reset that logged the operator out or reverted
+# the model selection would be a different and much worse tool.
+#
+# There is no undo and no backup. The confirmation phrase is therefore typed,
+# not clicked, matching the embedding-model change (§7.10c) — the only other
+# action in this app that destroys work.
+
+RESET_PHRASE = "delete all data"
+
+
+class ResetRequest(BaseModel):
+    #: Documents, sections, chunks — and therefore every vector, since the
+    #: embeddings live on `chunks.embedding`. Ingest job history goes with them,
+    #: being upload records for content that will no longer exist.
+    documents: bool = False
+    #: Datasets, their field mappings and their rows.
+    catalog: bool = False
+    #: Past questions and answers. Not "uploaded" data, so it is opt-in: it is
+    #: also the diagnostic history for anything being investigated.
+    query_log: bool = False
+    confirm: str | None = None
+
+
+class ResetResponse(BaseModel):
+    """What was removed. Counts are read *before* deleting, so the operator
+    sees what actually went rather than a row of zeroes."""
+
+    deleted: dict[str, int]
+    kept: list[str]
+
+
+@router.get("/reset", response_model=dict)
+def reset_preview(admin: AdminDep, db: DbDep) -> Any:
+    """What a reset would remove. Nothing is deleted by this call."""
+    return {"counts": ResetRepo(db).counts(), "phrase": RESET_PHRASE}
+
+
+@router.post("/reset", response_model=ResetResponse)
+def reset(payload: ResetRequest, admin: AdminDep, db: DbDep) -> Any:
+    if payload.confirm != RESET_PHRASE:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Type {RESET_PHRASE!r} to confirm. Nothing was deleted.",
+        )
+    if not (payload.documents or payload.catalog or payload.query_log):
+        raise HTTPException(
+            status_code=422, detail="Select at least one thing to clear. Nothing was deleted."
+        )
+
+    repo = ResetRepo(db)
+    before = repo.counts()
+    deleted: dict[str, int] = {}
+
+    if payload.documents:
+        repo.clear_documents()
+        deleted.update(
+            {
+                "documents": before["documents"],
+                "sections": before["sections"],
+                "chunks": before["chunks"],
+                "ingest_jobs": before["ingest_jobs"],
+            }
+        )
+    if payload.catalog:
+        repo.clear_catalog()
+        deleted.update(
+            {
+                "catalog_datasets": before["catalog_datasets"],
+                "catalog_rows": before["catalog_rows"],
+            }
+        )
+    if payload.query_log:
+        repo.clear_query_log()
+        deleted["query_runs"] = before["query_runs"]
+
+    db.commit()
+    return ResetResponse(
+        deleted=deleted,
+        kept=["model roles", "tuning configuration", "admin credentials"],
     )
 
 

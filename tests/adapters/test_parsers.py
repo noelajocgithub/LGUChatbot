@@ -79,11 +79,49 @@ class TestMarkdown:
         assert len(tables) == 1
         assert "| 1 | 2 |" in tables[0].text and "| 3 | 4 |" in tables[0].text
 
-    def test_blank_lines_separate_paragraphs(self, tmp_path):
+    def test_short_paragraphs_are_packed_into_one_block(self, tmp_path):
+        """A blank line is a paragraph break, not a topic change.
+
+        This test previously asserted the opposite — two short paragraphs, two
+        blocks — and that assumption wrecked a real corpus. Documents exported
+        as markdown with no headings are one blank-line-separated line each, so
+        every line became its own block, its own section and its own chunk:
+        median 56 tokens against a 450 target, 75.7% under 100 tokens.
+        """
         path = tmp_path / "p.md"
         path.write_text("First para.\n\nSecond para.\n")
         paras = [b for b in MarkdownParser().parse(path).blocks if b.kind == "paragraph"]
-        assert len(paras) == 2
+        assert len(paras) == 1
+        assert "First para." in paras[0].text and "Second para." in paras[0].text
+
+    def test_paragraph_boundaries_survive_inside_the_block(self, tmp_path):
+        """Packed, not concatenated — the blank line is still there to chunk on."""
+        path = tmp_path / "p.md"
+        path.write_text("First para.\n\nSecond para.\n")
+        block = MarkdownParser().parse(path).blocks[0]
+        assert "\n\n" in block.text
+
+    def test_a_long_run_still_splits(self, tmp_path):
+        """Packing must not produce one giant block for a whole document."""
+        path = tmp_path / "long.md"
+        path.write_text("\n\n".join(["A sentence of roughly forty characters." * 4] * 30))
+        paras = [b for b in MarkdownParser().parse(path).blocks if b.kind == "paragraph"]
+        assert len(paras) > 1
+
+    def test_a_heading_still_breaks_the_run(self, tmp_path):
+        """Real structure must survive; only the unstructured case is rescued."""
+        path = tmp_path / "h.md"
+        path.write_text("Before.\n\n## Section 1\n\nAfter.\n")
+        kinds = [b.kind for b in MarkdownParser().parse(path).blocks]
+        assert kinds == ["paragraph", "heading", "paragraph"]
+
+    def test_a_table_is_never_merged_into_surrounding_prose(self, tmp_path):
+        path = tmp_path / "t.md"
+        path.write_text("Before.\n\n| a | b |\n| 1 | 2 |\n\nAfter.\n")
+        blocks = MarkdownParser().parse(path).blocks
+        table = [b for b in blocks if b.kind == "table"]
+        assert len(table) == 1
+        assert "Before." not in table[0].text and "After." not in table[0].text
 
     def test_an_empty_file_yields_no_blocks(self, tmp_path):
         path = tmp_path / "empty.md"

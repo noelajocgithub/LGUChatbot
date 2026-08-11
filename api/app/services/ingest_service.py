@@ -16,6 +16,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 from app.adapters.parsers.registry import ParserRegistry
 from app.adapters.postgres.repositories import (
@@ -136,6 +137,7 @@ class IngestService:
         policy: EffectivityPolicy = "immediate",
         batch_size: int = 16,
         chunking: ChunkingConfig | None = None,
+        progress_factory: Any = None,
     ) -> None:
         self.session = session
         self.embedding = embedding
@@ -149,7 +151,11 @@ class IngestService:
         self.documents = DocumentRepo(session)
         self.sections = SectionRepo(session)
         self.chunks = ChunkRepo(session)
-        self.jobs = JobRepo(session)
+        # Progress is written on its own committed session when a factory is
+        # supplied, so the admin can watch a job while this transaction is
+        # still open. Without it the card would stay empty until the upload
+        # finished and then jump straight to "done" — see `JobRepo`.
+        self.jobs = JobRepo(session, progress_factory=progress_factory)
         self.supersessions = SupersessionRepo(session)
 
     def ingest_path(self, path: str | Path, *, today: date) -> IngestResult:
@@ -217,7 +223,14 @@ class IngestService:
         notes.extend(metadata.notes)
 
         # -- chunk ---------------------------------------------------------- #
-        self.jobs.update(job_id, state="chunking", progress=0.45)
+        # `stage_detail` is written for a person, not a log grep: the admin's
+        # progress card renders it verbatim as "Current Activity".
+        self.jobs.update(
+            job_id,
+            state="chunking",
+            progress=0.45,
+            stage_detail=f"Chunking {len(parsed.blocks)} blocks",
+        )
         sections, chunks = chunk_document(parsed.blocks, config=self.chunking)
         if not chunks:
             notes.append("no chunks produced; the document has no extractable text")
@@ -243,11 +256,17 @@ class IngestService:
             page_count=parsed.page_count,
             notes="\n".join(notes) or None,
         )
-        self.jobs.update(job_id, document_id=document.id)
         section_ids = self.sections.bulk_create(document.id, sections)
 
         # -- embed ---------------------------------------------------------- #
-        self.jobs.update(job_id, state="embedding", progress=0.6)
+        self.jobs.update(
+            job_id,
+            state="embedding",
+            progress=0.6,
+            items_done=0,
+            items_total=len(chunks),
+            stage_detail=f"Embedding chunk 0 of {len(chunks)}",
+        )
         embeddings: list[list[float]] = []
         for start in range(0, len(chunks), self.batch_size):
             batch = chunks[start : start + self.batch_size]
@@ -258,8 +277,15 @@ class IngestService:
                 raise RuntimeError(
                     f"embedding failed at chunk ordinal {batch[0].ordinal}: {exc}"
                 ) from exc
+            done = start + len(batch)
+            # Both numbers were already computed here to derive the percentage;
+            # persisting them is what turns a bar into "370 / 598".
             self.jobs.update(
-                job_id, progress=0.6 + 0.3 * (start + len(batch)) / max(1, len(chunks))
+                job_id,
+                progress=0.6 + 0.3 * done / max(1, len(chunks)),
+                items_done=done,
+                items_total=len(chunks),
+                stage_detail=f"Embedding chunk {done} of {len(chunks)}",
             )
 
         if chunks:
@@ -269,7 +295,7 @@ class IngestService:
 
         # -- supersession --------------------------------------------------- #
         self.jobs.update(
-            job_id, state="chunking", progress=0.92, stage_detail="resolving supersession"
+            job_id, state="chunking", progress=0.92, stage_detail="Resolving supersession"
         )
         self.supersessions.replace_edges(document.id, metadata.supersedes_references)
         demoted = self._resolve_supersession(today=today)
@@ -290,6 +316,15 @@ class IngestService:
             progress=1.0,
             stage_detail=None,
         )
+        # Linked *last*, and deliberately so. `document_id` is written on this
+        # transaction's own session (the document it references is not
+        # committed yet, so no other connection could satisfy the foreign key),
+        # which takes a row lock on `ingest_jobs`. Any progress update after
+        # this point would be issued from the progress session and block on
+        # that lock until this transaction commits — while this transaction is
+        # waiting for that very update to return. Observed: an ingest frozen at
+        # 45% forever. Nothing may touch the job row after this line.
+        self.jobs.update(job_id, document_id=document.id)
         return IngestResult(
             document_id=document.id,
             job_id=job_id,

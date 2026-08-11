@@ -336,10 +336,46 @@ class ConfigRepo:
 
 
 class JobRepo:
-    def __init__(self, session: Session) -> None:
+    """Ingest job rows, including live progress.
+
+    ``progress_factory`` is the reason this class is not a plain repository.
+    Ingest runs inside one transaction that commits only at the end, so a
+    progress update written on the ingest's own session is invisible to every
+    other connection until the upload has already finished — the admin's
+    progress card would sit empty and then jump straight to "done".
+
+    When a factory is supplied, ``update`` writes the row on its **own** session
+    and commits immediately, so progress is observable while the work happens.
+    That is deliberately outside the ingest transaction: a job row is a
+    progress side-channel, and committing it must never drag a half-written
+    document along with it. If the ingest later fails and rolls back, the job
+    row correctly survives showing how far it got.
+    """
+
+    def __init__(self, session: Session, *, progress_factory: Any = None) -> None:
         self.session = session
+        self.progress_factory = progress_factory
 
     def create(self, filename: str) -> db.IngestJob:
+        """Create the job row, committed independently when possible.
+
+        The commit is not optional bookkeeping. Progress updates are written on
+        a *separate* session, and a separate session cannot see a row that the
+        ingest transaction has not committed — ``session.get`` returns ``None``
+        and every subsequent update silently does nothing. Observed exactly
+        that: the job sat at ``queued / 0%`` for a whole ingest that succeeded.
+
+        The row therefore lives outside the ingest transaction from the start,
+        which is also what makes a failed ingest leave a job row explaining why
+        rather than rolling the evidence back with the work.
+        """
+        if self.progress_factory is not None:
+            with self.progress_factory() as session:
+                job = db.IngestJob(filename=filename, state="queued", progress=0.0)
+                session.add(job)
+                session.commit()
+                # `expire_on_commit=False` on the factory, so `job.id` survives.
+                return job
         job = db.IngestJob(filename=filename, state="queued", progress=0.0)
         self.session.add(job)
         self.session.flush()
@@ -354,10 +390,69 @@ class JobRepo:
         progress: float | None = None,
         error: str | None = None,
         document_id: int | None = None,
+        items_done: int | None = None,
+        items_total: int | None = None,
     ) -> None:
-        job = self.session.get(db.IngestJob, job_id)
+        if self.progress_factory is not None:
+            # `document_id` is the one field that must NOT go out on the
+            # progress session: it references a document row that still lives
+            # inside the caller's uncommitted transaction, so an outside
+            # connection fails the foreign key —
+            #   Key (document_id)=(51) is not present in table "documents"
+            # It belongs to the ingest's atomic result, not to the progress
+            # side-channel, and is written on the caller's own session.
+            if document_id is not None:
+                self._apply(self.session, job_id, document_id=document_id)
+
+            if any(
+                field is not None
+                for field in (state, stage_detail, progress, error, items_done, items_total)
+            ):
+                with self.progress_factory() as session:
+                    self._apply(
+                        session,
+                        job_id,
+                        state=state,
+                        stage_detail=stage_detail,
+                        progress=progress,
+                        error=error,
+                        items_done=items_done,
+                        items_total=items_total,
+                    )
+                    session.commit()
+            return
+        self._apply(
+            self.session,
+            job_id,
+            state=state,
+            stage_detail=stage_detail,
+            progress=progress,
+            error=error,
+            document_id=document_id,
+            items_done=items_done,
+            items_total=items_total,
+        )
+
+    def _apply(
+        self,
+        session: Session,
+        job_id: int,
+        *,
+        state: str | None = None,
+        stage_detail: str | None = None,
+        progress: float | None = None,
+        error: str | None = None,
+        document_id: int | None = None,
+        items_done: int | None = None,
+        items_total: int | None = None,
+    ) -> None:
+        job = session.get(db.IngestJob, job_id)
         if job is None:
             return
+        if items_done is not None:
+            job.items_done = items_done
+        if items_total is not None:
+            job.items_total = items_total
         if state is not None:
             job.state = state
             if state == "queued":
@@ -374,7 +469,7 @@ class JobRepo:
             job.error = error
         if document_id is not None:
             job.document_id = document_id
-        self.session.flush()
+        session.flush()
 
     # `now()` in Postgres is *transaction* time, not statement time, so several
     # jobs created in one transaction share a created_at exactly. Ordering by
@@ -449,3 +544,61 @@ class QueryRunRepo:
         self.session.add(run)
         self.session.flush()
         return run
+
+
+class ResetRepo:
+    """Blank the stores an operator can refill by uploading (§7.10a).
+
+    Exists so a pilot can start from a known-empty state. Deliberately narrow:
+    it clears **content**, never configuration. Model roles, tuning values and
+    the admin credentials survive, because a reset that logged the operator out
+    or reverted the model selection would be a different and much worse tool.
+
+    Order matters. `documents.superseded_by_id` is self-referential and
+    `chunks`/`sections` point back at `documents`, so children go first and the
+    self-reference is broken before the parent rows are removed.
+    """
+
+    def __init__(self, session: Session) -> None:
+        self.session = session
+
+    def counts(self) -> dict[str, int]:
+        """What a reset would remove. Shown before anything is deleted."""
+        return {
+            "documents": self.session.scalar(select(func.count()).select_from(db.Document)) or 0,
+            "sections": self.session.scalar(select(func.count()).select_from(db.Section)) or 0,
+            "chunks": self.session.scalar(select(func.count()).select_from(db.Chunk)) or 0,
+            "catalog_datasets": self.session.scalar(
+                select(func.count()).select_from(db.CatalogDataset)
+            )
+            or 0,
+            "catalog_rows": self.session.scalar(select(func.count()).select_from(db.CatalogRow))
+            or 0,
+            "ingest_jobs": self.session.scalar(select(func.count()).select_from(db.IngestJob)) or 0,
+            "query_runs": self.session.scalar(select(func.count()).select_from(db.QueryRun)) or 0,
+        }
+
+    def clear_documents(self) -> None:
+        """Documents, their sections and chunks — and therefore every vector.
+
+        The embeddings live on `chunks.embedding`, so clearing chunks *is*
+        clearing the vector store; there is no separate index to purge.
+        """
+        # Jobs reference documents; they are upload records for content that is
+        # about to stop existing, so they go with it regardless of the flag.
+        self.session.execute(delete(db.IngestJob))
+        self.session.execute(delete(db.DocumentSupersedes))
+        self.session.execute(delete(db.Chunk))
+        self.session.execute(delete(db.Section))
+        # Break the self-reference before deleting, or Postgres refuses the row
+        # that another surviving row still points at.
+        self.session.execute(db.Document.__table__.update().values(superseded_by_id=None))
+        self.session.execute(delete(db.Document))
+
+    def clear_catalog(self) -> None:
+        self.session.execute(delete(db.CatalogRow))
+        self.session.execute(delete(db.CatalogField))
+        self.session.execute(delete(db.CatalogDataset))
+
+    def clear_query_log(self) -> None:
+        self.session.execute(delete(db.QueryRun))

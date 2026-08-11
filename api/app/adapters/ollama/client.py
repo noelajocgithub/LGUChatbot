@@ -8,6 +8,8 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from app.adapters.deadline import DEFAULT_DEADLINE, call_with_deadline
+
 DEFAULT_TIMEOUT = 300
 
 
@@ -15,15 +17,35 @@ class OllamaError(RuntimeError):
     """Raised when Ollama is unreachable or returns an unusable response."""
 
 
-def _post(host: str, path: str, payload: dict[str, Any], timeout: int) -> dict[str, Any]:
+def _post(
+    host: str,
+    path: str,
+    payload: dict[str, Any],
+    timeout: int,
+    deadline: int = DEFAULT_DEADLINE,
+) -> dict[str, Any]:
     request = urllib.request.Request(
         f"{host}{path}",
         data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json"},
     )
-    try:
+    def send() -> dict[str, Any]:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return json.loads(response.read())
+
+    try:
+        # Same hazard as the hosted client: `urlopen`'s timeout bounds each
+        # socket operation, not the request. A wedged Ollama that holds the
+        # connection open would freeze an ingest — embeddings run in a loop over
+        # every batch — with no error and no end.
+        return call_with_deadline(
+            send,
+            deadline=deadline,
+            on_timeout=lambda seconds: OllamaError(
+                f"Ollama did not respond within {seconds}s at {host}. The connection stayed "
+                "open, which a socket timeout alone does not catch."
+            ),
+        )
     except urllib.error.HTTPError as exc:
         raise OllamaError(f"{path} returned {exc.code}: {exc.read()[:200]!r}") from exc
     except (urllib.error.URLError, OSError, TimeoutError) as exc:
@@ -45,11 +67,13 @@ class OllamaEmbedding:
         dim: int | None = None,
         keep_alive: str = "0",
         timeout: int = DEFAULT_TIMEOUT,
+        deadline: int = DEFAULT_DEADLINE,
     ) -> None:
         self.model = model
         self.host = host.rstrip("/")
         self.keep_alive = keep_alive
         self.timeout = timeout
+        self.deadline = deadline
         self._dim = dim
 
     @property
@@ -62,7 +86,7 @@ class OllamaEmbedding:
         if not texts:
             return []
         payload = {"model": self.model, "input": texts, "keep_alive": self.keep_alive}
-        result = _post(self.host, "/api/embed", payload, self.timeout)
+        result = _post(self.host, "/api/embed", payload, self.timeout, self.deadline)
         vectors = result.get("embeddings")
         if not isinstance(vectors, list) or len(vectors) != len(texts):
             raise OllamaError(f"expected {len(texts)} embeddings, got {len(vectors or [])}")
@@ -116,6 +140,7 @@ class OllamaChat:
         host: str = "http://127.0.0.1:11434",
         keep_alive: str = "5m",
         timeout: int = DEFAULT_TIMEOUT,
+        deadline: int = DEFAULT_DEADLINE,
         num_ctx: int | None = None,
         think: bool = False,
     ) -> None:
@@ -123,6 +148,7 @@ class OllamaChat:
         self.host = host.rstrip("/")
         self.keep_alive = keep_alive
         self.timeout = timeout
+        self.deadline = deadline
         self.num_ctx = num_ctx
         self.think = think
         self.last_latency_ms: float = 0.0
@@ -160,7 +186,7 @@ class OllamaChat:
             payload["format"] = json_schema if _is_json_schema(json_schema) else "json"
 
         started = time.monotonic()
-        result = _post(self.host, "/api/chat", payload, self.timeout)
+        result = _post(self.host, "/api/chat", payload, self.timeout, self.deadline)
         self.last_latency_ms = (time.monotonic() - started) * 1000
 
         message = result.get("message") or {}

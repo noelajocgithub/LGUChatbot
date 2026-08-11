@@ -126,7 +126,15 @@ question, and do not put the answer in `unsupported_note`.
 - Each claim must be a complete sentence that names the specific office, fee, \
 period or requirement it refers to. A bare answer such as "No" or "The \
 barangay" is not acceptable — say which barangay and under what provision.
-- Cite by source ID only — "S1", "S2" — never by section name or heading.
+- Every claim carries its source ID in the `sources` field. In the `text` \
+itself, also name the ordinance and the provision when the source block states \
+them — "Section 12 of Ordinance No. 6815-2023 requires…" — because a reader \
+quoting your answer to a city officer needs the ordinance number, not "S1". \
+Take the number and heading from the source block; never invent either, and \
+say nothing about provenance when the block does not state it.
+- Answer in full. If several provisions bear on the question, give each as its \
+own claim rather than stopping at the first. A one-sentence answer to a \
+question with five relevant provisions is a worse answer, not a tidier one.
 - Sources labelled "C" are service catalogue entries: rows of a city service \
 directory, listing the office, fee, requirements and processing time for one \
 service. They answer "how do I get X" questions directly. Treat a C source as \

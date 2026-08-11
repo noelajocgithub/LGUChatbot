@@ -5,19 +5,66 @@ import { StatusBadge } from '../../components/StatusBadge'
 import { FusionColumn } from '../../components/FusionColumn'
 import { CatalogColumn, type CatalogRowSummary } from '../../components/CatalogColumn'
 import { MappingReview } from '../../components/MappingReview'
+import { LiveProgressCard, isRunning, shouldPollJobs } from '../../components/LiveProgressCard'
 import { QueryLog } from '../../components/QueryLog'
+import { ResetPanel } from '../../components/ResetPanel'
 import { RerankInspector, type RerankRow } from '../../components/RerankInspector'
 import { ApiError } from '../../lib/api'
 import {
   adminApi,
   type DocumentRow,
+  type JobRow,
   type FieldMapping,
   type ImportResult,
   type MappingProposal,
   type UploadResult,
 } from '../../lib/adminApi'
 
-type Tab = 'library' | 'catalog' | 'inspector' | 'logs' | 'models'
+type Tab = 'library' | 'catalog' | 'inspector' | 'logs' | 'models' | 'reset'
+
+/**
+ * What the library ingests (§7.1), in one place so the file picker, the
+ * drag-and-drop filter and the on-screen label can never disagree.
+ *
+ * Markdown is a first-class format alongside JSON, TXT, CSV and XLSX — it goes
+ * through the same parse → section → chunk → embed path.
+ */
+export const UPLOAD_EXTENSIONS = [
+  '.json',
+  '.md',
+  '.markdown',
+  '.txt',
+  '.csv',
+  '.xlsx',
+  '.xlsm',
+  '.pdf',
+] as const
+
+/**
+ * MIME types are listed *alongside* the extensions in `accept`.
+ *
+ * Extensions alone are unreliable in the OS file picker: a `.md` file often
+ * carries `text/markdown`, sometimes `text/x-markdown`, and frequently no type
+ * at all, and some pickers grey out anything they cannot match. Offering both
+ * is what makes Markdown selectable everywhere rather than only on machines
+ * that happen to know the extension.
+ */
+const UPLOAD_ACCEPT = [
+  ...UPLOAD_EXTENSIONS,
+  'text/markdown',
+  'text/x-markdown',
+  'text/plain',
+  'application/json',
+  'text/csv',
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+].join(',')
+
+/** Extension test, since a dropped file's `type` is often empty or wrong. */
+export function isSupportedUpload(name: string): boolean {
+  const lower = name.toLowerCase()
+  return UPLOAD_EXTENSIONS.some((extension) => lower.endsWith(extension))
+}
 
 /** §7.10. Server-guarded; these route checks are convenience only. */
 export function AdminShell() {
@@ -42,7 +89,7 @@ export function AdminShell() {
         <p className="font-display text-md text-ink">{who.data.lgu_name}</p>
         <p className="mt-1 text-sm text-ink-muted">Administration</p>
         <ul className="mt-6 space-y-1">
-          {(['library', 'catalog', 'inspector', 'logs', 'models'] as Tab[]).map((name) => (
+          {(['library', 'catalog', 'inspector', 'logs', 'models', 'reset'] as Tab[]).map((name) => (
             <li key={name}>
               <button
                 type="button"
@@ -50,7 +97,13 @@ export function AdminShell() {
                 data-testid={`nav-${name}`}
                 aria-current={tab === name}
                 className={`w-full rounded px-2 py-1.5 text-left text-base capitalize ${
-                  tab === name ? 'bg-registry-tint text-registry' : 'text-ink-muted'
+                  tab === name
+                    ? name === 'reset'
+                      ? 'bg-stamp-void-bg text-stamp-void'
+                      : 'bg-registry-tint text-registry'
+                    : name === 'reset'
+                      ? 'text-stamp-void/70'
+                      : 'text-ink-muted'
                 }`}
               >
                 {name}
@@ -66,6 +119,7 @@ export function AdminShell() {
         {tab === 'inspector' ? <InspectorPanel /> : null}
         {tab === 'logs' ? <QueryLog /> : null}
         {tab === 'models' ? <ModelsPanel /> : null}
+        {tab === 'reset' ? <ResetPanel /> : null}
       </main>
     </div>
   )
@@ -79,17 +133,43 @@ function LibraryPanel() {
     queryKey: ['documents'],
     queryFn: adminApi.documents,
   })
-  const jobs = useQuery({ queryKey: ['jobs'], queryFn: adminApi.jobs })
   const [results, setResults] = useState<UploadResult[]>([])
   const [onlyReview, setOnlyReview] = useState(false)
+  const [dragging, setDragging] = useState(false)
+  const [rejected, setRejected] = useState<string[]>([])
 
   const upload = useMutation({
     mutationFn: adminApi.upload,
+    onMutate: () => {
+      // Kick the job list immediately. Waiting for the poll's first tick means
+      // the card appears a second late on a job that may only last a few.
+      void queryClient.invalidateQueries({ queryKey: ['jobs'] })
+    },
     onSuccess: (uploaded) => {
       setResults(uploaded)
       void queryClient.invalidateQueries({ queryKey: ['documents'] })
       void queryClient.invalidateQueries({ queryKey: ['jobs'] })
     },
+    onSettled: () => {
+      // One last read after the request returns, so the card lands on its
+      // terminal state instead of freezing at whatever the last poll saw.
+      void queryClient.invalidateQueries({ queryKey: ['jobs'] })
+    },
+  })
+
+  const jobs = useQuery({
+    queryKey: ['jobs'],
+    queryFn: adminApi.jobs,
+    // Polls while the upload request is in flight **or** while a job row still
+    // says it is running.
+    //
+    // The upload condition is the load-bearing one. Keying only off the data
+    // was a chicken-and-egg bug: at the moment an upload starts, the cached
+    // list contains no running job, so polling never began, so the running job
+    // was never seen — the card sat on "Starting…" for the whole ingest and
+    // then jumped to done.
+    refetchInterval: (query) =>
+      shouldPollJobs(upload.isPending, (query.state.data ?? []) as JobRow[]) ? 700 : false,
   })
 
   const remove = useMutation({
@@ -97,6 +177,24 @@ function LibraryPanel() {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ['documents'] }),
   })
 
+  /**
+   * Shared by the picker and the drop handler.
+   *
+   * Unsupported files are named rather than silently dropped: a file that
+   * vanishes on drop is indistinguishable from an upload that failed, which is
+   * how "I cannot upload .md files" gets reported about a system that ingests
+   * them perfectly well.
+   */
+  function accept(files: File[]) {
+    setRejected([])
+    const supported = files.filter((file) => isSupportedUpload(file.name))
+    const unsupported = files.filter((file) => !isSupportedUpload(file.name))
+    if (unsupported.length) setRejected(unsupported.map((file) => file.name))
+    if (supported.length) upload.mutate(supported)
+  }
+
+  // Newest first, so a fresh upload's card is the one on screen.
+  const live = (jobs.data ?? []).filter(isRunning).slice(0, 3)
   const needsReview = (jobs.data ?? []).filter((j) => j.state === 'needs_review')
   // The needs-review filter becomes the default view when the queue is
   // non-empty (§7.10a).
@@ -111,26 +209,67 @@ function LibraryPanel() {
     <div className="space-y-6">
       <h1 className="font-display text-xl text-ink">Library</h1>
 
+      {/* The label promised "Drop files here" while implementing no drop
+          handler at all, so a dragged file did nothing — or navigated the
+          browser away from the app. Now it is real. */}
       <label
         data-testid="dropzone"
-        className="block cursor-pointer border border-dashed border-rule bg-paper p-8
-          text-center text-base text-ink-muted"
+        data-dragging={dragging || undefined}
+        onDragOver={(event) => {
+          event.preventDefault()
+          setDragging(true)
+        }}
+        onDragLeave={() => setDragging(false)}
+        onDrop={(event) => {
+          event.preventDefault()
+          setDragging(false)
+          accept(Array.from(event.dataTransfer?.files ?? []))
+        }}
+        className={`block cursor-pointer rounded-md border border-dashed p-8 text-center
+          text-base transition-colors duration-fast ${
+            dragging
+              ? 'border-registry bg-registry-tint text-registry'
+              : 'border-rule bg-paper text-ink-muted'
+          }`}
       >
         <input
           type="file"
           multiple
           className="sr-only"
           aria-label="Upload documents"
-          accept=".json,.md,.markdown,.txt,.csv,.xlsx,.xlsm,.pdf"
+          accept={UPLOAD_ACCEPT}
           onChange={(event) => {
-            const files = Array.from(event.target.files ?? [])
-            if (files.length) upload.mutate(files)
+            accept(Array.from(event.target.files ?? []))
+            // Reset, so re-picking the same file after a failure still fires.
+            event.target.value = ''
           }}
         />
         {upload.isPending
           ? 'Indexing…'
-          : 'Drop files here, or click to choose. JSON, Markdown, TXT, CSV, XLSX and PDF.'}
+          : dragging
+            ? 'Release to upload'
+            : 'Drop files here, or click to choose. JSON, Markdown (.md), TXT, CSV, XLSX and PDF.'}
       </label>
+
+      {live.length > 0 || upload.isPending ? (
+        <div data-testid="live-progress-list" className="space-y-3">
+          {live.map((job) => (
+            <LiveProgressCard key={job.id} job={job} />
+          ))}
+          {live.length === 0 && upload.isPending ? (
+            // The upload POST has been sent but no job row exists yet. Saying
+            // nothing here would look like the click did nothing.
+            <p className="text-sm text-ink-muted">Starting…</p>
+          ) : null}
+        </div>
+      ) : null}
+
+      {rejected.length > 0 ? (
+        <p role="alert" data-testid="rejected-files" className="text-sm text-stamp-void">
+          Not uploaded — unsupported file type: {rejected.join(', ')}. Accepted:{' '}
+          {UPLOAD_EXTENSIONS.join(', ')}.
+        </p>
+      ) : null}
 
       {upload.isError ? (
         <p role="alert" className="text-base text-stamp-void">
@@ -582,12 +721,29 @@ function ModelsPanel() {
   const models = useQuery({ queryKey: ['models'], queryFn: adminApi.models })
   const [confirm, setConfirm] = useState('')
   const [pendingEmbed, setPendingEmbed] = useState<string | null>(null)
+  // Chat and router are *staged* rather than applied on change. Selecting from
+  // a dropdown and having the running system change underneath you gives no
+  // moment to check the choice and no signal that anything happened — the
+  // operator asked for an explicit commit and an explicit confirmation.
+  const [staged, setStaged] = useState<{ chat?: string; router?: string }>({})
+  const [applied, setApplied] = useState<string | null>(null)
 
   const setRoles = useMutation({
     mutationFn: adminApi.setModels,
-    onSuccess: () => {
+    onSuccess: (_result, variables) => {
       setPendingEmbed(null)
       setConfirm('')
+      // Only clear the roles that were actually sent, so committing chat does
+      // not silently discard a staged router change.
+      setStaged((previous) => {
+        const next = { ...previous }
+        for (const role of Object.keys(variables)) delete next[role as 'chat' | 'router']
+        return next
+      })
+      const names = (['chat', 'router'] as const)
+        .filter((role) => role in variables)
+        .map((role) => variables[role])
+      setApplied(names.length ? `Model selected is applied — ${names.join(', ')}` : null)
       void queryClient.invalidateQueries({ queryKey: ['models'] })
     },
   })
@@ -599,6 +755,14 @@ function ModelsPanel() {
   // role would be offering something OpenRouter cannot do at all.
   const hosted = data.available.filter((m) => m.provider === 'openrouter')
   const local = data.available.filter((m) => m.provider !== 'openrouter')
+
+  // A staged value equal to what is already applied is not a change; without
+  // this, re-picking the current model would arm Commit and then "apply"
+  // nothing while claiming it had.
+  const stagedRoles = (['chat', 'router'] as const).filter(
+    (role) => staged[role] !== undefined && staged[role] !== data[role],
+  )
+  const hasStagedChange = stagedRoles.length > 0
 
   return (
     <div className="space-y-6">
@@ -621,23 +785,80 @@ function ModelsPanel() {
       ) : null}
 
       <div className="grid grid-cols-2 gap-4">
-        {(['chat', 'router'] as const).map((role) => (
-          <label key={role} className="block">
-            <span className="block text-sm capitalize text-ink-muted">{role}</span>
-            <select
-              aria-label={`${role} model`}
-              value={data[role]}
-              onChange={(event) => setRoles.mutate({ [role]: event.target.value })}
-              className="mt-1 w-full border border-rule bg-paper px-2 py-1.5 text-base"
-            >
-              {hosted.map((m) => (
-                <option key={m.name} value={m.name}>
-                  {m.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        ))}
+        {(['chat', 'router'] as const).map((role) => {
+          const selected = staged[role] ?? data[role]
+          const changed = selected !== data[role]
+          return (
+            <label key={role} className="block">
+              <span className="block text-sm capitalize text-ink-muted">{role}</span>
+              <select
+                aria-label={`${role} model`}
+                value={selected}
+                onChange={(event) => {
+                  // Staged, not applied. Clear any stale confirmation so the
+                  // banner can never describe a model that is no longer chosen.
+                  setApplied(null)
+                  setStaged((previous) => ({ ...previous, [role]: event.target.value }))
+                }}
+                className={`mt-1 w-full rounded-sm border bg-paper px-2 py-1.5 text-base
+                  ${changed ? 'border-registry' : 'border-rule'}`}
+              >
+                {hosted.map((m) => (
+                  <option key={m.name} value={m.name}>
+                    {m.name}
+                  </option>
+                ))}
+              </select>
+              {changed ? (
+                <span data-testid={`staged-${role}`} className="mt-1 block text-xs text-ink-muted">
+                  Not applied yet — currently using <span className="font-mono">{data[role]}</span>
+                </span>
+              ) : null}
+            </label>
+          )
+        })}
+      </div>
+
+      <div className="flex items-center gap-3">
+        <button
+          type="button"
+          data-testid="commit-models"
+          disabled={!hasStagedChange || setRoles.isPending}
+          onClick={() =>
+            setRoles.mutate(
+              Object.fromEntries(stagedRoles.map((role) => [role, staged[role] as string])),
+            )
+          }
+          className="rounded-sm bg-registry px-4 py-2 text-base font-medium text-paper
+            transition-colors duration-fast hover:bg-registry-hover disabled:opacity-40"
+        >
+          {setRoles.isPending ? 'Applying…' : 'Commit'}
+        </button>
+
+        {hasStagedChange && !setRoles.isPending ? (
+          <span className="text-sm text-ink-muted">
+            {stagedRoles.length} unapplied change{stagedRoles.length === 1 ? '' : 's'}
+          </span>
+        ) : null}
+
+        {applied && !hasStagedChange ? (
+          <span
+            role="status"
+            data-testid="models-applied"
+            className="animate-fade-in rounded-full bg-stamp-active-bg px-3 py-1 text-sm
+              text-stamp-active"
+          >
+            {applied}
+          </span>
+        ) : null}
+
+        {setRoles.isError ? (
+          <span role="alert" data-testid="models-error" className="text-sm text-stamp-void">
+            {setRoles.error instanceof ApiError
+              ? setRoles.error.message
+              : 'The model could not be applied.'}
+          </span>
+        ) : null}
       </div>
 
       <div className="border border-stamp-lapsed bg-paper p-4">

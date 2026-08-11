@@ -153,6 +153,51 @@ class TestExtractionFlow:
             chat.complete("You extract metadata", "x")
 
 
+class TestTheReferenceNumberIsRecoveredNotGuessed:
+    """A model that parses cleanly and answers `reference_no: null`.
+
+    This was the live failure, and it is the *common* case rather than the rare
+    one: 22 of 30 documents in the real corpus had no reference number while 18
+    carried it plainly in the filename. `ordinance_no_from_filename` existed the
+    whole time but was reachable only through `filename_fallback`, which fires
+    when extraction is **unparseable** — never when it merely returns null.
+
+    The cost was not cosmetic. `reference_no` is what the exact-reference
+    retriever matches on, and it carries the highest fusion weight, so the
+    retriever was dead for most of the corpus.
+    """
+
+    def test_a_null_reference_is_recovered_from_the_filename(self):
+        metadata = service(json.dumps({**VALID, "reference_no": None})).extract(
+            "a document body that names no ordinance number",
+            filename="Ord._7121-2024-_Franchise_Code_of_Butuan_City_3.md",
+            today=TODAY,
+        )
+        assert metadata.reference_no == "7121-2024"
+        assert any("recovered from the document" in note for note in metadata.notes)
+
+    def test_the_body_masthead_is_preferred_over_the_filename(self):
+        """The document's own masthead outranks whatever the file was named."""
+        metadata = service(json.dumps({**VALID, "reference_no": None})).extract(
+            BODY, filename="scan_0042_final_v2.md", today=TODAY
+        )
+        assert metadata.reference_no == "6815-2023"
+
+    def test_a_reference_the_model_did_find_is_left_alone(self):
+        metadata = service(json.dumps({**VALID, "reference_no": "1234-2020"})).extract(
+            BODY, filename="Ord._9999-9999-_something.md", today=TODAY
+        )
+        assert metadata.reference_no == "1234-2020"
+        assert not any("recovered from" in note for note in metadata.notes)
+
+    def test_a_filename_carrying_no_number_recovers_nothing(self):
+        """Absence must stay absent rather than become an invented number."""
+        metadata = service(json.dumps({**VALID, "reference_no": None})).extract(
+            "no masthead here", filename="minutes_of_the_meeting.md", today=TODAY
+        )
+        assert metadata.reference_no is None
+
+
 class TestPipelineMetadataWins:
     def test_the_pipeline_reference_number_overrides_the_llm(self):
         metadata = service(json.dumps({**VALID, "reference_no": "9999-9999"})).extract(

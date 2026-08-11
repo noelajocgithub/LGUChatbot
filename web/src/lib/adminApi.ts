@@ -48,6 +48,9 @@ export interface JobRow {
   state: string
   stage_detail: string | null
   progress: number | null
+  /** Counts behind the percentage — "370 / 598 chunks". Null until known. */
+  items_done: number | null
+  items_total: number | null
   error: string | null
   document_id: number | null
   created_at: string
@@ -211,6 +214,16 @@ export interface QueryRunDetail {
   created_at: string
 }
 
+export interface ResetPreview {
+  counts: Record<string, number>
+  phrase: string
+}
+
+export interface ResetResult {
+  deleted: Record<string, number>
+  kept: string[]
+}
+
 export const adminApi = {
   whoami: () => request<{ username: string; lgu_name: string }>('/api/admin/whoami'),
   documents: () => request<DocumentRow[]>('/api/admin/documents'),
@@ -219,6 +232,9 @@ export const adminApi = {
   queryRuns: (limit = 50, offset = 0) =>
     request<QueryRunPage>(`/api/admin/query-runs?limit=${limit}&offset=${offset}`),
   queryRun: (id: number) => request<QueryRunDetail>(`/api/admin/query-runs/${id}`),
+  resetPreview: () => request<ResetPreview>('/api/admin/reset'),
+  reset: (payload: { documents: boolean; catalog: boolean; query_log: boolean; confirm: string }) =>
+    request<ResetResult>('/api/admin/reset', { method: 'POST', body: JSON.stringify(payload) }),
   inspect: (query: string) =>
     request<InspectResult>('/api/admin/inspect', {
       method: 'POST',

@@ -14,6 +14,7 @@ import logging
 from dataclasses import replace
 from datetime import date
 
+from app.core.corpus_checks import ordinance_no_from_body, ordinance_no_from_filename
 from app.core.llm_output import extract_json
 from app.core.models import ExtractedMetadata
 from app.core.temporal import (
@@ -186,8 +187,6 @@ def parse_extraction(payload: object, *, today: date, notes: list[str]) -> Extra
 
 def filename_fallback(filename: str, *, notes: list[str]) -> ExtractedMetadata:
     """The documented terminal fallback: everything null, status unknown."""
-    from app.core.corpus_checks import ordinance_no_from_filename
-
     notes.append("metadata extraction failed; fell back to the filename")
     return ExtractedMetadata(
         doc_type="other",
@@ -250,6 +249,29 @@ class MetadataService:
             notes.append("reference_no taken from the pipeline, not the LLM")
         if pipeline_meta.get("title"):
             metadata = replace(metadata, title=str(pipeline_meta["title"]))
+
+        # -- the reference number is recovered, not left to the model -------- #
+        #
+        # `ordinance_no_from_filename` used to be reachable only through
+        # `filename_fallback`, which runs when extraction is *unparseable*. A
+        # model that parses cleanly and simply answers `reference_no: null`
+        # never reached it — and that is the common case, not the rare one:
+        # 22 of 30 documents in the live corpus had no reference number while
+        # 18 of them carried it in the filename (`Ord._6815-2023-_...`).
+        #
+        # The cost was not cosmetic. `reference_no` is what the exact-reference
+        # retriever matches on, and it carries the highest fusion weight (1.5),
+        # so the whole retriever was dead for most of the corpus: "what does
+        # ordinance 6815-2023 cover" found nothing while the document sat in
+        # the index. It is also the only way an answer can name the ordinance.
+        #
+        # Both fallbacks read the document or its filename rather than asking a
+        # model, so they are cheap and deterministic.
+        if not metadata.reference_no:
+            recovered = ordinance_no_from_body(raw_text) or ordinance_no_from_filename(filename)
+            if recovered:
+                metadata = replace(metadata, reference_no=recovered)
+                notes.append(f"reference_no {recovered} recovered from the document, not the model")
 
         # -- derivations that never involve the model ------------------------ #
         metadata = replace(

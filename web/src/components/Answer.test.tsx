@@ -13,7 +13,7 @@ describe('Answer', () => {
   it('renders the prose answer with citation chips', () => {
     render(<Answer answer={answerFixture} />)
     expect(screen.getByTestId('answer')).toHaveTextContent('five hundred pesos')
-    expect(screen.getByTestId('chip-0-S1')).toBeInTheDocument()
+    expect(screen.getByTestId('citation-S1')).toBeInTheDocument()
   })
 
   it('renders a service card for a catalog source', () => {
@@ -22,16 +22,36 @@ describe('Answer', () => {
   })
 
   it('shows both source classes distinctly', () => {
+    // Documents are cited inline; services render as cards. The two must not
+    // be presented as the same kind of thing (§9.4).
     render(<Answer answer={mixed} />)
     expect(screen.getByTestId('service-cards')).toBeInTheDocument()
-    expect(screen.getByTestId('rail-stamp-S1')).toBeInTheDocument()
+    expect(screen.getByTestId('citation-S1')).toBeInTheDocument()
   })
 
-  it('keeps catalog rows off the provenance rail', () => {
-    // They have their own cards; duplicating them on the rail would imply the
-    // rail is the place to look for them.
+  it('does not cite a catalog row inline', () => {
+    // A service row has its own card; an inline [C1] chip would imply the
+    // reader should go looking for it among the ordinance sources.
     render(<Answer answer={mixed} />)
-    expect(screen.queryByTestId('rail-stamp-C1')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('citation-C1')).not.toBeInTheDocument()
+  })
+
+  it('is an elevated card, not a bare block of prose', () => {
+    render(<Answer answer={answerFixture} />)
+    expect(screen.getByTestId('answer').className).toContain('shadow-card')
+  })
+
+  it('renders a bold run without changing its size', () => {
+    // Hierarchy inside an answer comes from weight, never from font-size
+    // (DECISIONS 2026-08-07-01).
+    const bolded = {
+      ...answerFixture,
+      claims: [{ text: '**Tax Incentives** are granted for five years.', sources: ['S1'] }],
+    }
+    render(<Answer answer={bolded} />)
+    const strong = screen.getByText('Tax Incentives')
+    expect(strong.tagName).toBe('STRONG')
+    expect(strong.className).not.toMatch(/text-(lg|xl|2xl)/)
   })
 
   it('renders no card section when there are no catalog sources', () => {

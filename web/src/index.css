@@ -1,7 +1,6 @@
-@import '@fontsource/ibm-plex-sans/400.css';
-@import '@fontsource/ibm-plex-sans/500.css';
-@import '@fontsource/ibm-plex-sans/600.css';
-@import '@fontsource/ibm-plex-serif/600.css';
+@import '@fontsource/inter/400.css';
+@import '@fontsource/inter/500.css';
+@import '@fontsource/inter/600.css';
 @import '@fontsource/ibm-plex-mono/400.css';
 @import '@fontsource/ibm-plex-mono/500.css';
 
@@ -13,7 +12,11 @@
   html {
     @apply bg-page text-ink;
     font-family: theme('fontFamily.sans');
-    font-size: 14px;
+    font-size: 15px;
+    /* Inter's optical sizing and contextual alternates; both are free and both
+       make it look like the font its designer intended. */
+    font-feature-settings: 'cv05' 1, 'ss03' 1;
+    text-rendering: optimizeLegibility;
   }
   body { @apply min-h-screen antialiased; }
   /* Tabular numerals wherever numbers align (§11.2). */
@@ -24,10 +27,12 @@
   .rule-hairline { @apply border border-rule; }
 }
 
-/* Respect prefers-reduced-motion for both motion exceptions (§11.5). */
+/* Every transition in the app respects this. Non-negotiable: the animations
+   added for polish must never become an accessibility problem. */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
 }

@@ -49,7 +49,6 @@ export const answerFixture: ChatAnswer = {
   has_lapsed_sources: false,
 }
 
-
 export const catalogSource: Source = {
   label: 'C1',
   source_kind: 'catalog',

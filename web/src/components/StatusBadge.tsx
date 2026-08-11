@@ -1,34 +1,39 @@
 import type { DocumentStatus } from '../lib/api'
 
 /**
- * A registry stamp (§11.4): Plex Mono, uppercase, letter-spaced, 1px box in the
- * status colour. Reads as a rubber stamp without tilting or texturing it.
+ * A soft pill badge: tinted background, darker text of the same hue, fully
+ * rounded (DECISIONS 2026-08-07-01).
  *
- * A lapsed source visible on an answer is the fastest way for a reader to
- * distrust it appropriately, which is the point of the whole component.
+ * Replaces the outlined "registry stamp" of §11.4. The rubber-stamp look
+ * carried the right meaning but read as debug output rather than product, so
+ * the *form* changed and the *semantics* did not: status still has its own
+ * colour, and a lapsed source is still unmissable on an answer.
+ *
+ * Sentence case rather than SHOUTING. All-caps at 12px is harder to read and
+ * was doing the work that colour and shape now do.
  */
 
 const STYLES: Record<DocumentStatus, string> = {
-  active: 'text-stamp-active border-stamp-active',
-  superseded: 'text-stamp-lapsed border-stamp-lapsed',
-  expired: 'text-stamp-lapsed border-stamp-lapsed',
-  repealed: 'text-stamp-void border-stamp-void',
-  draft: 'text-ink-muted border-ink-muted',
-  unknown: 'text-ink-muted border-ink-muted',
+  active: 'bg-stamp-active-bg text-stamp-active',
+  superseded: 'bg-stamp-lapsed-bg text-stamp-lapsed',
+  expired: 'bg-stamp-lapsed-bg text-stamp-lapsed',
+  repealed: 'bg-stamp-void-bg text-stamp-void',
+  draft: 'bg-page text-ink-muted',
+  unknown: 'bg-page text-ink-muted',
 }
 
 const LABELS: Record<DocumentStatus, string> = {
-  active: 'ACTIVE',
-  superseded: 'SUPERSEDED',
-  expired: 'EXPIRED',
-  repealed: 'REPEALED',
-  draft: 'NOT YET IN FORCE',
-  unknown: 'STATUS UNKNOWN',
+  active: 'Active',
+  superseded: 'Superseded',
+  expired: 'Expired',
+  repealed: 'Repealed',
+  draft: 'Not yet in force',
+  unknown: 'Status unknown',
 }
 
 export interface StatusBadgeProps {
   status: DocumentStatus
-  /** Appended after a middot, e.g. `SUPERSEDED · 2024-06-01`. */
+  /** Appended after a middot, e.g. `Superseded · 2024-06-01`. */
   date?: string | null
 }
 
@@ -37,11 +42,11 @@ export function StatusBadge({ status, date }: StatusBadgeProps) {
     <span
       data-testid="status-badge"
       data-status={status}
-      className={`inline-flex items-center border px-1.5 py-0.5 font-mono text-xs
-        uppercase tracking-wider ${STYLES[status]}`}
+      className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs
+        font-medium ${STYLES[status]}`}
     >
       {/* One text node, so the separator is a real space in `textContent`.
-          A CSS margin looks right but reads as "SUPERSEDED·2024-06-01" when
+          A CSS margin looks right but reads as "Superseded·2024-06-01" when
           copied or announced by a screen reader. */}
       {date ? `${LABELS[status]} · ${date}` : LABELS[status]}
     </span>

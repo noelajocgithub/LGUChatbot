@@ -219,6 +219,11 @@ class IngestJob(Base):
     state: Mapped[str] = mapped_column(Text, nullable=False)
     stage_detail: Mapped[str | None] = mapped_column(Text)
     progress: Mapped[float | None] = mapped_column(Float, server_default="0")
+    #: Item counts behind the percentage — "370 / 598 chunks embedded". The
+    #: ingest already computes both; storing them lets the admin show progress
+    #: an operator can reason about rather than a bare bar.
+    items_done: Mapped[int | None] = mapped_column(Integer)
+    items_total: Mapped[int | None] = mapped_column(Integer)
     error: Mapped[str | None] = mapped_column(Text)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

@@ -40,12 +40,12 @@ describe('ServiceCard', () => {
 
   it('marks a currently valid service active', () => {
     render(<ServiceCard source={catalogSource} />)
-    expect(screen.getByTestId('status-badge')).toHaveTextContent('ACTIVE')
+    expect(screen.getByTestId('status-badge')).toHaveTextContent('Active')
   })
 
   it('marks a lapsed service with its end date', () => {
     render(<ServiceCard source={lapsedCatalogSource} />)
-    expect(screen.getByTestId('status-badge')).toHaveTextContent('EXPIRED · 2023-12-31')
+    expect(screen.getByTestId('status-badge')).toHaveTextContent('Expired · 2023-12-31')
   })
 
   it('names the dataset it came from', () => {

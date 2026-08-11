@@ -19,8 +19,13 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from app.adapters.deadline import DEFAULT_DEADLINE, call_with_deadline
+
 DEFAULT_HOST = "https://openrouter.ai/api/v1"
+
+#: Per-socket-operation timeout handed to ``urlopen``.
 DEFAULT_TIMEOUT = 180
+
 
 #: Sent as OpenRouter attribution headers. They are optional, but a request
 #: without them is attributed to nothing on the dashboard, which makes spend
@@ -34,7 +39,12 @@ class OpenRouterError(RuntimeError):
 
 
 def _post(
-    host: str, path: str, payload: dict[str, Any], api_key: str, timeout: int
+    host: str,
+    path: str,
+    payload: dict[str, Any],
+    api_key: str,
+    timeout: int,
+    deadline: int = DEFAULT_DEADLINE,
 ) -> dict[str, Any]:
     request = urllib.request.Request(
         f"{host.rstrip('/')}{path}",
@@ -46,9 +56,20 @@ def _post(
             "X-Title": APP_TITLE,
         },
     )
-    try:
+
+    def send() -> dict[str, Any]:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return json.loads(response.read())
+
+    try:
+        return call_with_deadline(
+            send,
+            deadline=deadline,
+            on_timeout=lambda seconds: OpenRouterError(
+                f"OpenRouter did not respond within {seconds}s. The connection stayed open, "
+                "which a socket timeout alone does not catch."
+            ),
+        )
     except urllib.error.HTTPError as exc:
         body = exc.read().decode(errors="replace")[:400]
         # 401 and 402 are the two an operator will actually hit, and the generic
@@ -113,6 +134,7 @@ class OpenRouterChat:
         api_key: str,
         host: str = DEFAULT_HOST,
         timeout: int = DEFAULT_TIMEOUT,
+        deadline: int = DEFAULT_DEADLINE,
         max_tokens: int | None = None,
     ) -> None:
         if not api_key:
@@ -124,6 +146,7 @@ class OpenRouterChat:
         self.api_key = api_key
         self.host = host.rstrip("/")
         self.timeout = timeout
+        self.deadline = deadline
         self.max_tokens = max_tokens
         self.last_latency_ms: float = 0.0
 
@@ -170,7 +193,9 @@ class OpenRouterChat:
                 payload["response_format"] = {"type": "json_object"}
 
         started = time.monotonic()
-        result = _post(self.host, "/chat/completions", payload, self.api_key, self.timeout)
+        result = _post(
+            self.host, "/chat/completions", payload, self.api_key, self.timeout, self.deadline
+        )
         self.last_latency_ms = (time.monotonic() - started) * 1000
 
         # OpenRouter returns upstream provider failures as a 200 with an `error`

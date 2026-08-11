@@ -53,6 +53,49 @@ def read_text(path: Path) -> tuple[str, str]:
 _RE_ATX = re.compile(r"^(#{1,6})\s+(.*)$")
 _RE_TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
 
+#: Approximate characters per token for legal English (`core.chunking`). Used
+#: only to decide when a paragraph run is long enough to stand as a block.
+_CHARS_PER_TOKEN = 4
+#: Pack paragraphs up to roughly this many tokens before starting a new block.
+#: Comfortably under ``chunk_target_tokens`` (450) so the chunker still decides
+#: the final boundaries; this only stops blocks being *absurdly* small.
+_BLOCK_SOFT_TOKENS = 300
+_BLOCK_SOFT_CHARS = _BLOCK_SOFT_TOKENS * _CHARS_PER_TOKEN
+
+
+def pack_paragraphs(paragraphs: list[str], *, soft_chars: int = _BLOCK_SOFT_CHARS) -> list[str]:
+    """Group consecutive paragraphs into blocks of a usable size.
+
+    A blank line is a paragraph break, not a topic change, and treating it as
+    one is what wrecked this corpus. Documents exported as "markdown" with no
+    headings at all are one blank-line-separated line each, so every line became
+    its own block, its own section, and its own chunk:
+
+        9 tokens | 'Honorable Cromwell P. Nortega\\n- Member'
+
+    Measured on the live index before this change: the JSON-ingested documents
+    had a **median chunk of 426 tokens** against a 450 target, while the
+    markdown-ingested ones had a **median of 56**, with 75.7% under 100 tokens —
+    and those were 96% of the corpus. Retrieval then hands the model five
+    fragments instead of five provisions, which is why answers were short and
+    thin however the prompt was worded.
+
+    Headings and tables still break a block, so a structured document is
+    unaffected. This only rescues the unstructured case.
+    """
+    blocks: list[str] = []
+    current: list[str] = []
+    size = 0
+    for paragraph in paragraphs:
+        current.append(paragraph)
+        size += len(paragraph)
+        if size >= soft_chars:
+            blocks.append("\n\n".join(current))
+            current, size = [], 0
+    if current:
+        blocks.append("\n\n".join(current))
+    return blocks
+
 
 class MarkdownParser:
     name = "markdown"
@@ -63,15 +106,31 @@ class MarkdownParser:
         text, encoding = read_text(p)
         blocks: list[Block] = []
         buffer: list[str] = []
+        # Paragraphs accumulate here and are packed into usable blocks at the
+        # next structural break. Without this a blank-line-separated document
+        # with no headings becomes one block per line — see `pack_paragraphs`.
+        pending: list[str] = []
         in_table = False
         title: str | None = None
+
+        def emit_pending() -> None:
+            nonlocal pending
+            for body in pack_paragraphs(pending):
+                blocks.append(Block(kind="paragraph", text=body))
+            pending = []
 
         def flush(kind: str = "paragraph") -> None:
             nonlocal buffer, in_table
             if buffer:
                 body = "\n".join(buffer).strip()
                 if body:
-                    blocks.append(Block(kind=kind, text=body))  # type: ignore[arg-type]
+                    if kind == "paragraph":
+                        pending.append(body)
+                    else:
+                        # A table is a record; it must never be merged with
+                        # surrounding prose or split across blocks.
+                        emit_pending()
+                        blocks.append(Block(kind=kind, text=body))  # type: ignore[arg-type]
             buffer = []
             in_table = False
 
@@ -79,6 +138,7 @@ class MarkdownParser:
             heading = _RE_ATX.match(line)
             if heading:
                 flush("table" if in_table else "paragraph")
+                emit_pending()
                 depth = len(heading.group(1))
                 label = heading.group(2).strip()
                 if title is None:
@@ -103,6 +163,7 @@ class MarkdownParser:
                 buffer.append(line.rstrip())
 
         flush("table" if in_table else "paragraph")
+        emit_pending()
         return ParsedDocument(
             title=title or p.stem,
             raw_text=text,
