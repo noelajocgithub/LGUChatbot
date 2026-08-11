@@ -7,6 +7,7 @@ import { CatalogColumn, type CatalogRowSummary } from '../../components/CatalogC
 import { MappingReview } from '../../components/MappingReview'
 import { QueryLog } from '../../components/QueryLog'
 import { RerankInspector, type RerankRow } from '../../components/RerankInspector'
+import { ErrorNote } from '../../components/ErrorNote'
 import { ApiError } from '../../lib/api'
 import {
   adminApi,
@@ -29,11 +30,21 @@ export function AdminShell() {
     retry: false,
   })
 
+  // Only a 401 means "sign in again". Redirecting on *any* failure sends the
+  // admin to a login form that will not help — an unreachable API becomes an
+  // apparently expired session, and signing in again fails for a third reason.
+  const expired = who.error instanceof ApiError && who.error.isUnauthenticated
   useEffect(() => {
-    if (who.isError) navigate('/admin/login', { replace: true })
-  }, [who.isError, navigate])
+    if (expired) navigate('/admin/login', { replace: true })
+  }, [expired, navigate])
 
   if (who.isPending) return <p className="p-8 text-base text-ink-muted">Checking session…</p>
+  if (who.isError && !expired)
+    return (
+      <div className="p-8">
+        <ErrorNote error={who.error} fallback="The session could not be checked" />
+      </div>
+    )
   if (!who.data) return null
 
   return (
@@ -132,11 +143,10 @@ function LibraryPanel() {
           : 'Drop files here, or click to choose. JSON, Markdown, TXT, CSV, XLSX and PDF.'}
       </label>
 
-      {upload.isError ? (
-        <p role="alert" className="text-base text-stamp-void">
-          {upload.error instanceof ApiError ? upload.error.message : 'Upload failed'}
-        </p>
-      ) : null}
+      <ErrorNote error={upload.error} fallback="Upload failed" />
+      <ErrorNote error={documents.error} fallback="The document list could not be read" />
+      <ErrorNote error={jobs.error} fallback="The indexing queue could not be read" />
+      <ErrorNote error={remove.error} fallback="The document could not be deleted" />
 
       {results.length > 0 ? (
         <ul data-testid="upload-results" className="space-y-1 text-sm">
@@ -361,11 +371,10 @@ function CatalogPanel() {
         />
       )}
 
-      {error ? (
-        <p role="alert" className="text-base text-stamp-void">
-          {error instanceof ApiError ? error.message : 'The catalog import failed'}
-        </p>
-      ) : null}
+      <ErrorNote error={error} fallback="The catalog import failed" />
+      <ErrorNote error={datasets.error} fallback="The dataset list could not be read" />
+      <ErrorNote error={toggle.error} fallback="The dataset could not be switched" />
+      <ErrorNote error={remove.error} fallback="The dataset could not be deleted" />
 
       {imported ? (
         <div data-testid="import-result" className="border border-stamp-active bg-paper p-3">
@@ -497,6 +506,8 @@ function InspectorPanel() {
 
       {inspect.isPending ? <p className="text-base text-ink-muted">Running…</p> : null}
 
+      <ErrorNote error={inspect.error} fallback="The query could not be inspected" />
+
       {result && trace ? (
         <div className="space-y-4" data-testid="inspector-output">
           <p className="font-mono text-xs text-ink-muted">
@@ -592,12 +603,18 @@ function ModelsPanel() {
     },
   })
 
+  // A failed load must not read as a slow one: without this the panel says
+  // "Loading models…" forever and the admin waits on a request that is over.
+  if (models.isError)
+    return <ErrorNote error={models.error} fallback="The model list could not be read" />
   if (!models.data) return <p className="text-base text-ink-muted">Loading models…</p>
   const data = models.data
 
   return (
     <div className="space-y-6">
       <h1 className="font-display text-xl text-ink">Models</h1>
+
+      <ErrorNote error={setRoles.error} fallback="The model roles could not be changed" />
 
       {!data.ollama_reachable ? (
         <p role="alert" className="border border-stamp-void bg-paper p-3 text-base text-ink">

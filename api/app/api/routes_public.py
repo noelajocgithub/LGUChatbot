@@ -2,19 +2,34 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import date
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import text
+from sqlalchemy.orm import Session
 
 from app.adapters.postgres.repositories import ChunkRepo, DocumentRepo, JobRepo
 from app.api.deps import ContainerDep, DbDep, SettingsDep
 from app.config import LGU_NAME
 from app.services.ingest_service import IngestBusy
 
+logger = logging.getLogger("lgu_kb.api")
+
 router = APIRouter(prefix="/api", tags=["public"])
+
+
+def _abandon_transaction(db: Session) -> None:
+    """Clear a failed transaction so the next probe — and the commit in
+    ``get_db`` — does not fail with ``PendingRollbackError``. A health endpoint
+    that 500s because it found a problem reports nothing at all.
+    """
+    try:
+        db.rollback()
+    except Exception as exc:  # pragma: no cover - the connection is already gone
+        logger.warning("could not roll back after a failed health probe: %s", exc)
 
 
 class HealthComponent(BaseModel):
@@ -44,29 +59,38 @@ def health(settings: SettingsDep, db: DbDep) -> Any:
         db.execute(text("SELECT 1"))
         components.append(HealthComponent(name="database", ok=True))
     except Exception as exc:  # pragma: no cover - exercised by hand at GATE 0
+        logger.error("health: database probe failed: %s", exc, exc_info=True)
+        _abandon_transaction(db)
         components.append(HealthComponent(name="database", ok=False, detail=type(exc).__name__))
 
     stored_dim: int | None = None
+    unreadable: str | None = None
     try:
         row = db.execute(
             text("SELECT value FROM system_config WHERE key = 'embed_dim'")
         ).scalar_one_or_none()
         stored_dim = int(row) if row is not None else None
-    except Exception:
-        stored_dim = None
+    except Exception as exc:
+        # "Could not be read" and "was never written" need different fixes, so
+        # the failure is named rather than collapsed into a missing value.
+        logger.warning("could not read the stored embed_dim: %s", exc, exc_info=True)
+        _abandon_transaction(db)
+        unreadable = f"{type(exc).__name__}: {exc}"
 
     # A dimension mismatch silently corrupts the HNSW index (§2.3), so it is
     # surfaced as a hard component failure rather than a warning.
     dim_ok = stored_dim is not None and stored_dim == settings.embed_dim
+    if unreadable is not None:
+        dim_detail = f"configured {settings.embed_dim}, stored value unreadable: {unreadable}"
+    elif dim_ok:
+        dim_detail = str(stored_dim)
+    else:
+        dim_detail = f"configured {settings.embed_dim}, stored {stored_dim}"
     components.append(
         HealthComponent(
             name="embed_dim",
             ok=dim_ok,
-            detail=(
-                f"configured {settings.embed_dim}, stored {stored_dim}"
-                if not dim_ok
-                else str(stored_dim)
-            ),
+            detail=dim_detail,
         )
     )
 

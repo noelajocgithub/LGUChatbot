@@ -9,7 +9,13 @@ from __future__ import annotations
 
 import pytest
 
-from app.adapters.ollama.client import OllamaChat, OllamaEmbedding, OllamaError, normalize
+from app.adapters.ollama.client import (
+    OllamaChat,
+    OllamaEmbedding,
+    OllamaError,
+    normalize,
+    running_models,
+)
 
 
 @pytest.fixture
@@ -191,3 +197,31 @@ class TestStructuredOutputSchema:
         assert "claims" in ANSWER_SCHEMA["required"]
         item = ANSWER_SCHEMA["properties"]["claims"]["items"]
         assert set(item["required"]) == {"text", "sources"}
+
+
+class TestFailuresThatDegradeGracefullyStillSayWhy:
+    """§2.6's memory panel reports what it can reach and no more.
+
+    A daemon that is down and a daemon that is idle look identical there, so the
+    reason is written to the log — nothing else records it.
+    """
+
+    def test_a_failed_unload_is_logged(self, monkeypatch, caplog):
+        def refuse(*args, **kwargs):
+            raise OllamaError("Ollama unreachable at http://127.0.0.1:11434")
+
+        monkeypatch.setattr("app.adapters.ollama.client._post", refuse)
+        with caplog.at_level("WARNING", logger="lgu_kb.ollama"):
+            OllamaEmbedding("nomic-embed-text").unload()
+        assert "could not unload nomic-embed-text" in caplog.text
+
+    def test_an_unreachable_daemon_reports_no_models_and_is_logged(self, monkeypatch, caplog):
+        import urllib.error
+
+        def refuse(*args, **kwargs):
+            raise urllib.error.URLError("connection refused")
+
+        monkeypatch.setattr("urllib.request.urlopen", refuse)
+        with caplog.at_level("WARNING", logger="lgu_kb.ollama"):
+            assert running_models() == []
+        assert "could not read resident models" in caplog.text

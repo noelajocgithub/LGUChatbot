@@ -201,6 +201,32 @@ class TestHealth:
         """The user bundle must carry no admin affordance; nor should health."""
         assert "/api/admin" not in client.get("/api/health").text
 
+    def test_an_unreadable_dimension_is_named_not_reported_as_missing(self, client, db_session):
+        """A "never written" row and "could not be read" need different fixes.
+
+        Collapsing the failure into ``stored None`` sends the operator to seed a
+        row that is already there.
+        """
+        db_session.execute(text("ALTER TABLE system_config RENAME TO system_config_moved"))
+
+        components = {c["name"]: c for c in client.get("/api/health").json()["components"]}
+
+        assert components["embed_dim"]["ok"] is False
+        assert "unreadable" in components["embed_dim"]["detail"]
+
+    def test_a_failed_probe_leaves_the_request_usable(self, client, db_session):
+        """The aborted transaction is cleared, so the response is a report.
+
+        Without the rollback the endpoint 500s on the way out and says nothing
+        at all about the problem it just found.
+        """
+        db_session.execute(text("ALTER TABLE system_config RENAME TO system_config_moved"))
+
+        response = client.get("/api/health")
+
+        assert response.status_code == 200
+        assert response.json()["ok"] is False
+
 
 class TestConfigIsAuthoritative:
     """`system_config` outranks the constants in `config.py`.

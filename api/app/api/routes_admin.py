@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import date, datetime
 from typing import Annotated, Any
 
@@ -20,6 +21,8 @@ from app.api.session import COOKIE_NAME, cookie_kwargs, issue
 from app.auth import verify_password
 from app.config import LGU_NAME
 from app.services.ingest_service import IngestBusy
+
+logger = logging.getLogger("lgu_kb.api.admin")
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -170,7 +173,14 @@ def upload_documents(
                 detail=f"Another indexing job is running: {busy.current}",
             ) from busy
         except Exception as exc:
-            results.append(UploadResult(filename=name, ok=False, error=str(exc)))
+            # Per-file failure is reported, never swallowed: the row says which
+            # file failed and the log carries the traceback that explains it.
+            # An exception with an empty ``str`` (an IndexError, say) would
+            # otherwise render as a blank reason, so the type is always named.
+            logger.exception("upload failed for %s", name)
+            results.append(
+                UploadResult(filename=name, ok=False, error=f"{type(exc).__name__}: {exc}")
+            )
     return results
 
 

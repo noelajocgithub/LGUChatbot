@@ -16,6 +16,7 @@ deliberate:
 
 from __future__ import annotations
 
+import logging
 import time
 from dataclasses import replace
 from typing import Any
@@ -24,9 +25,12 @@ from sqlalchemy import Float, Select, and_, func, literal, or_, select
 from sqlalchemy.orm import Session
 
 from app.adapters.postgres import models as db
+from app.adapters.postgres.errors import BadQueryError
 from app.core.query_text import build_tsquery, trigram_query
 from app.core.temporal import INCLUSIVE_VALIDITY
 from app.ports.retriever import Candidate, RankedList, RetrievalQuery, renumber
+
+logger = logging.getLogger("lgu_kb.retrieval.catalog")
 
 #: §12 default. Catalog results are shown as cards, and five is as many as a
 #: reader will look at.
@@ -193,7 +197,10 @@ class PgCatalogRetriever:
 
         try:
             rows = list(self.session.execute(statement))
-        except Exception:
+        except BadQueryError:
+            # Only a statement Postgres refused: a lost connection must surface
+            # as a 500, not as "the city offers no such service".
+            logger.warning("catalog full-text query rejected: %s", tsquery_text, exc_info=True)
             self.session.rollback()
             return []
         return [
@@ -217,7 +224,8 @@ class PgCatalogRetriever:
 
         try:
             rows = list(self.session.execute(statement))
-        except Exception:
+        except BadQueryError:
+            logger.warning("catalog trigram query rejected: %s", needle, exc_info=True)
             self.session.rollback()
             return []
         return [

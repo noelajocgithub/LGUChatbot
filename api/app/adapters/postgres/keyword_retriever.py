@@ -17,12 +17,14 @@ Three lookup strategies, in order of decisiveness:
 
 from __future__ import annotations
 
+import logging
 import time
 
 from sqlalchemy import Float, Select, and_, cast, func, literal, or_, select
 from sqlalchemy.orm import Session
 
 from app.adapters.postgres import models as db
+from app.adapters.postgres.errors import BadQueryError
 from app.core.query_text import (
     build_tsquery,
     detect_reference_numbers,
@@ -30,6 +32,8 @@ from app.core.query_text import (
 )
 from app.core.temporal import INCLUSIVE_VALIDITY
 from app.ports.retriever import Candidate, RankedList, RetrievalQuery, renumber
+
+logger = logging.getLogger("lgu_kb.retrieval.keyword")
 
 LAPSED_STATUSES = ("superseded", "expired", "repealed")
 
@@ -172,9 +176,11 @@ class PgKeywordRetriever:
 
         try:
             rows = list(self.session.execute(statement))
-        except Exception:
+        except BadQueryError:
             # A malformed tsquery is a bad query, not a server error. Rule 6
-            # says return nothing rather than raise.
+            # says return nothing rather than raise. A connection or schema
+            # failure is not caught here — it propagates and becomes a 500.
+            logger.warning("keyword full-text query rejected: %s", tsquery_text, exc_info=True)
             self.session.rollback()
             return []
 
@@ -217,7 +223,8 @@ class PgKeywordRetriever:
 
         try:
             rows = list(self.session.execute(statement))
-        except Exception:
+        except BadQueryError:
+            logger.warning("keyword trigram query rejected: %s", needle, exc_info=True)
             self.session.rollback()
             return []
 

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
 import time
 import urllib.error
 import urllib.request
 from typing import Any
+
+logger = logging.getLogger("lgu_kb.ollama")
 
 DEFAULT_TIMEOUT = 300
 
@@ -77,8 +80,10 @@ class OllamaEmbedding:
                 {"model": self.model, "input": "", "keep_alive": 0},
                 timeout=30,
             )
-        except OllamaError:
-            pass  # unloading is best-effort; failing to free memory is not fatal
+        except OllamaError as exc:
+            # Best-effort: failing to free memory is not fatal, but it is the
+            # explanation for a model still resident in the §2.6 memory panel.
+            logger.warning("could not unload %s from Ollama: %s", self.model, exc)
 
 
 def _is_json_schema(candidate: Any) -> bool:
@@ -201,5 +206,9 @@ def running_models(host: str = "http://127.0.0.1:11434", timeout: int = 10) -> l
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             return json.loads(response.read()).get("models", [])
-    except (urllib.error.URLError, OSError, TimeoutError):
+    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        # The panel degrades to "no models resident" rather than failing, but
+        # the reason is logged: an unreachable daemon and an idle one look
+        # identical on screen otherwise.
+        logger.warning("could not read resident models from %s: %s", host, exc)
         return []

@@ -305,6 +305,33 @@ class TestUpload:
         results = {r["filename"]: r["ok"] for r in response.json()}
         assert results == {"good.json": True, "bad.tiff": False}
 
+    def test_a_failure_says_why(self, admin_client, container, monkeypatch):
+        """A blank reason is the same as no report at all.
+
+        Some exceptions carry an empty ``str`` — an ``IndexError`` from a short
+        row, say — so the row names the exception type either way.
+        """
+        build_service = container.ingest_service
+
+        def explode(*args, **kwargs):
+            raise IndexError
+
+        def exploding(db):
+            service = build_service(db)
+            monkeypatch.setattr(service, "ingest_bytes", explode)
+            return service
+
+        monkeypatch.setattr(container, "ingest_service", exploding)
+        response = admin_client.post(
+            "/api/admin/documents",
+            files=[("files", ("good.json", VLM_FILE, "application/json"))],
+        )
+
+        assert response.status_code == 200
+        [result] = response.json()
+        assert result["ok"] is False
+        assert "IndexError" in result["error"]
+
     def test_upload_requires_authentication(self, client, container):
         response = client.post(
             "/api/admin/documents", files={"files": ("a.json", VLM_FILE, "application/json")}
