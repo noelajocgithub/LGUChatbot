@@ -82,8 +82,11 @@ class CrossEncoderReranker:
             gc.collect()
             if torch.backends.mps.is_available():
                 torch.mps.empty_cache()
-        except Exception:  # pragma: no cover - best effort
-            pass
+        except Exception as exc:  # pragma: no cover - best effort
+            # The model reference is dropped either way, so this is not fatal —
+            # but memory that failed to free is exactly what the admin is
+            # looking at the memory panel to understand.
+            logger.warning("could not release reranker device memory: %s", exc)
 
     def rank(self, query: str, candidates: list[Candidate], top_k: int) -> list[Candidate]:
         if not candidates:

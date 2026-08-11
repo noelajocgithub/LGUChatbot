@@ -120,7 +120,7 @@ class CatalogService:
             )
 
         fields = propose_mapping(headers, rows, sample_size=SAMPLE_ROWS)
-        resolved = self._ask_llm_for_unresolved(fields)
+        resolved = self._ask_llm_for_unresolved(fields, notes=notes)
         if resolved:
             notes.append(f"the model resolved {resolved} column(s) the rules could not")
 
@@ -137,11 +137,17 @@ class CatalogService:
             notes=notes,
         )
 
-    def _ask_llm_for_unresolved(self, fields: list[FieldProposal]) -> int:
-        """§9.2 step 2: rules first, the model only for what they could not resolve."""
+    def _ask_llm_for_unresolved(self, fields: list[FieldProposal], *, notes: list[str]) -> int:
+        """§9.2 step 2: rules first, the model only for what they could not resolve.
+
+        A model that cannot be reached leaves columns unmapped, which looks
+        exactly like a model that answered "none" — so the failure is reported
+        in the proposal notes the admin reads, not only in the log.
+        """
         if self.chat is None:
             return 0
         resolved = 0
+        failures: list[str] = []
         for proposal in fields:
             if not proposal.needs_llm:
                 continue
@@ -157,6 +163,7 @@ class CatalogService:
                 payload = extract_json(reply)
             except Exception as exc:
                 logger.warning("mapping model failed for %s: %s", proposal.source_column, exc)
+                failures.append(f"{proposal.source_column} ({type(exc).__name__}: {exc})")
                 continue
 
             role = (payload or {}).get("semantic_role") if isinstance(payload, dict) else None
@@ -175,6 +182,12 @@ class CatalogService:
             proposal.rationale += f"; model proposed {role!r}"
             proposal.needs_llm = False
             resolved += 1
+
+        if failures:
+            notes.append(
+                f"the mapping model could not be consulted for {len(failures)} column(s): "
+                + "; ".join(failures)
+            )
         return resolved
 
     # -- phase 2: commit ----------------------------------------------------- #

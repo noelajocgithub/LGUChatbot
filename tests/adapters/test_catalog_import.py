@@ -222,6 +222,23 @@ class TestLlmFallback:
         assert all(f.semantic_role is None for f in proposal.fields)
         assert proposal.notes
 
+    def test_the_admin_is_told_the_model_could_not_be_reached(self, db_session):
+        """An unreachable model otherwise reads as one that answered "none",
+        and the admin maps the columns by hand instead of starting Ollama.
+        """
+
+        class Exploding:
+            model = "boom"
+
+            def complete(self, *a, **k):
+                raise RuntimeError("connection refused")
+
+        service = CatalogService(db_session, chat=Exploding())
+        proposal = service.propose(b"Zone Colour,Sector\nred,alpha\n", filename="odd.csv")
+        notes = " ".join(proposal.notes)
+        assert "could not be consulted" in notes
+        assert "connection refused" in notes
+
 
 class TestTheModelDoesNotOverruleTheRules:
     """The model is a weaker signal than the data, and must be checked as one.
