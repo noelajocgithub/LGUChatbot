@@ -198,6 +198,60 @@ class TestTheReferenceNumberIsRecoveredNotGuessed:
         assert metadata.reference_no is None
 
 
+class TestAMalformedReferenceIsNormalised:
+    """The model returns the phrase as often as the number.
+
+    Found by /qa: 2 of 6 live documents stored "City Ordinance No. 6796-2022"
+    and "CITY ORDINANCE NO. 6815-2023". Rendered as `Ordinance No. {ref}` in
+    the source block and the admin library, that reads "Ordinance No. City
+    Ordinance No. 6796-2022" — a doubled prefix in every prompt and on screen.
+
+    The earlier version of this code only handled a *missing* reference, so a
+    malformed one passed straight through.
+    """
+
+    @pytest.mark.parametrize(
+        "given",
+        [
+            "City Ordinance No. 6796-2022",
+            "CITY ORDINANCE NO. 6796-2022",
+            "Ordinance 6796-2022",
+            "SP Ordinance No. 6796-2022",
+            "  6796-2022  ",
+        ],
+    )
+    def test_the_number_is_extracted_from_the_model_s_phrasing(self, given):
+        metadata = service(json.dumps({**VALID, "reference_no": given})).extract(
+            "body with no masthead", filename="unnamed.md", today=TODAY
+        )
+        assert metadata.reference_no == "6796-2022"
+
+    def test_a_clean_number_is_left_alone_without_a_note(self):
+        metadata = service(json.dumps({**VALID, "reference_no": "6796-2022"})).extract(
+            "body", filename="unnamed.md", today=TODAY
+        )
+        assert metadata.reference_no == "6796-2022"
+        assert not any("normalised" in note for note in metadata.notes)
+
+    def test_prose_with_no_number_falls_back_rather_than_being_stored(self):
+        """Storing "the ordinance" would be worse than storing nothing."""
+        metadata = service(json.dumps({**VALID, "reference_no": "the ordinance"})).extract(
+            "body", filename="Ord._7121-2024-_Franchise.md", today=TODAY
+        )
+        assert metadata.reference_no == "7121-2024"
+        assert any("discarded unusable" in note for note in metadata.notes)
+
+    def test_what_is_stored_is_always_what_the_retriever_matches(self):
+        """The invariant behind the fix: never store a value the app's own
+        reference pattern would not recognise."""
+        from app.core.corpus_checks import RE_ORDINANCE_NO
+
+        metadata = service(
+            json.dumps({**VALID, "reference_no": "City Ordinance No. 6815-2023"})
+        ).extract("body", filename="x.md", today=TODAY)
+        assert RE_ORDINANCE_NO.fullmatch(metadata.reference_no)
+
+
 class TestPipelineMetadataWins:
     def test_the_pipeline_reference_number_overrides_the_llm(self):
         metadata = service(json.dumps({**VALID, "reference_no": "9999-9999"})).extract(

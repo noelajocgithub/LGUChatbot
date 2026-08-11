@@ -267,6 +267,32 @@ class MetadataService:
         #
         # Both fallbacks read the document or its filename rather than asking a
         # model, so they are cheap and deterministic.
+        # A *malformed* answer is as damaging as a missing one, and the earlier
+        # version of this block only caught the missing case. The model returns
+        # the whole phrase as often as the number — "City Ordinance No.
+        # 6796-2022", "CITY ORDINANCE NO. 6815-2023" — which was 2 of 6
+        # documents in the live corpus.
+        #
+        # That value is rendered as `Ordinance No. {reference_no}` in the source
+        # block the model reads and in the admin library, producing
+        # "Ordinance No. City Ordinance No. 6796-2022". The doubled prefix goes
+        # into every prompt and onto the operator's screen.
+        #
+        # So the number is *extracted* from whatever the model said rather than
+        # trusted whole. `RE_ORDINANCE_NO` is the same pattern the rest of the
+        # app matches on, so a stored value can never be one the retriever
+        # would not recognise.
+        if metadata.reference_no:
+            tidied = ordinance_no_from_filename(metadata.reference_no)
+            if tidied and tidied != metadata.reference_no:
+                metadata = replace(metadata, reference_no=tidied)
+                notes.append(f"reference_no normalised to {tidied} from the model's phrasing")
+            elif not tidied:
+                # No ordinance number in there at all; treat it as absent so the
+                # recovery below runs rather than storing prose.
+                notes.append(f"discarded unusable reference_no {metadata.reference_no!r}")
+                metadata = replace(metadata, reference_no=None)
+
         if not metadata.reference_no:
             recovered = ordinance_no_from_body(raw_text) or ordinance_no_from_filename(filename)
             if recovered:
