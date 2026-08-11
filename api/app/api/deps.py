@@ -16,6 +16,7 @@ from fastapi import Cookie, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.api.session import SessionPolicy, read
+from app.api.throttle import UNKNOWN_CLIENT, LoginThrottle
 from app.settings import Settings, get_settings
 
 
@@ -50,6 +51,31 @@ def session_policy(settings: SettingsDep) -> SessionPolicy:
 
 
 SessionPolicyDep = Annotated[SessionPolicy, Depends(session_policy)]
+
+
+def login_throttle(request: Request) -> LoginThrottle:
+    """The process-wide failed-login counter, built once at startup."""
+    throttle = getattr(request.app.state, "login_throttle", None)
+    if throttle is None:
+        throttle = LoginThrottle()
+        request.app.state.login_throttle = throttle
+    return throttle
+
+
+ThrottleDep = Annotated[LoginThrottle, Depends(login_throttle)]
+
+
+def client_address(request: Request) -> str:
+    """The caller's address, for throttling.
+
+    Deliberately the socket peer and never ``X-Forwarded-For``: nothing in front
+    of this app rewrites that header, so trusting it would let any caller reset
+    their own failure count by inventing one.
+    """
+    return request.client.host if request.client else UNKNOWN_CLIENT
+
+
+ClientDep = Annotated[str, Depends(client_address)]
 
 
 def get_db(request: Request) -> Iterator[Session]:

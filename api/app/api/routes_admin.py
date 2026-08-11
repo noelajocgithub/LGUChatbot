@@ -15,8 +15,17 @@ from app.adapters.postgres.repositories import (
     JobRepo,
     QueryRunRepo,
 )
-from app.api.deps import AdminDep, ContainerDep, DbDep, SessionPolicyDep, SettingsDep
+from app.api.deps import (
+    AdminDep,
+    ClientDep,
+    ContainerDep,
+    DbDep,
+    SessionPolicyDep,
+    SettingsDep,
+    ThrottleDep,
+)
 from app.api.session import COOKIE_NAME, cookie_kwargs, issue
+from app.api.uploads import UploadTooLarge, read_upload, read_upload_or_413
 from app.auth import verify_password
 from app.config import LGU_NAME
 from app.services.ingest_service import IngestBusy
@@ -44,12 +53,18 @@ def login(
     response: Response,
     settings: SettingsDep,
     policy: SessionPolicyDep,
+    throttle: ThrottleDep,
+    client: ClientDep,
 ) -> Any:
     """Authenticate and set the session cookie.
 
     Deliberately not guarded by `require_admin` — it is how a session is
     obtained. The structural test that enumerates admin routes excludes exactly
     this path and nothing else.
+
+    One password is the whole boundary, so repeated failures from one address
+    are locked out (§2.7): argon2 makes a guess slow, but only the throttle
+    makes an unlimited series of them impossible.
     """
     if not settings.admin_username or not settings.admin_password_hash:
         raise HTTPException(
@@ -57,15 +72,25 @@ def login(
             detail="Admin credentials are not configured",
         )
 
+    retry_after = throttle.retry_after(client)
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed sign-in attempts. Try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
     # Verify the password even when the username is wrong, so that response
     # timing does not reveal whether the username exists.
     password_ok = verify_password(payload.password, settings.admin_password_hash)
     if payload.username != settings.admin_username or not password_ok:
+        throttle.record_failure(client)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid username or password",
         )
 
+    throttle.record_success(client)
     response.set_cookie(COOKIE_NAME, issue(policy, payload.username), **cookie_kwargs(policy))
     return LoginResponse(username=payload.username)
 
@@ -146,7 +171,7 @@ def upload_documents(
     for upload in files:
         name = upload.filename or "unnamed"
         try:
-            data = upload.file.read()
+            data = read_upload(upload)
             outcome = service.ingest_bytes(data, filename=name, today=container.clock.today())
             results.append(
                 UploadResult(
@@ -169,6 +194,10 @@ def upload_documents(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=f"Another indexing job is running: {busy.current}",
             ) from busy
+        except UploadTooLarge as oversized:
+            # Reported like any other bad file: the rest of the drag-and-drop
+            # still indexes, and the admin sees which one was refused.
+            results.append(UploadResult(filename=name, ok=False, error=str(oversized)))
         except Exception as exc:
             results.append(UploadResult(filename=name, ok=False, error=str(exc)))
     return results
@@ -603,7 +632,7 @@ def propose_catalog_mapping(
     imports without a human having seen this first.
     """
     proposal = container.catalog_service(db).propose(
-        file.file.read(), filename=file.filename or "upload.csv", name=name
+        read_upload_or_413(file), filename=file.filename or "upload.csv", name=name
     )
     if not proposal.fields:
         raise HTTPException(status_code=422, detail="; ".join(proposal.notes) or "unreadable file")
@@ -647,7 +676,7 @@ def commit_catalog_import(
     ]
     try:
         result = container.catalog_service(db).commit(
-            file.file.read(),
+            read_upload_or_413(file),
             filename=file.filename or request.source_file,
             name=request.name,
             fields=fields,

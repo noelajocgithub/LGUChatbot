@@ -6,3 +6,11 @@ __pycache__/
 .hypothesis/
 .env
 .DS_Store
+
+# Installed dependencies and build output. Both were committed by accident;
+# `make clean` deletes web/dist, and a vendored node_modules ships a second,
+# unaudited copy of every transitive package that `npm audit` in a checkout
+# cannot fix.
+web/node_modules/
+web/dist/
+web/tsconfig.tsbuildinfo

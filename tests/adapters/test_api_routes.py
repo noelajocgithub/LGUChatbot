@@ -305,6 +305,19 @@ class TestUpload:
         results = {r["filename"]: r["ok"] for r in response.json()}
         assert results == {"good.json": True, "bad.tiff": False}
 
+    def test_an_oversized_file_is_refused_before_it_is_parsed(
+        self, admin_client, container, monkeypatch
+    ):
+        monkeypatch.setattr("app.api.uploads.MAX_UPLOAD_BYTES", 64)
+        response = admin_client.post(
+            "/api/admin/documents",
+            files={"files": ("big.json", VLM_FILE + b" " * 4096, "application/json")},
+        )
+        assert response.status_code == 200
+        assert response.json()[0]["ok"] is False
+        assert "upload limit" in response.json()[0]["error"]
+        assert admin_client.get("/api/admin/documents").json() == []
+
     def test_upload_requires_authentication(self, client, container):
         response = client.post(
             "/api/admin/documents", files={"files": ("a.json", VLM_FILE, "application/json")}
