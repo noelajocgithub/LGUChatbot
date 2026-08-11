@@ -19,6 +19,8 @@ from __future__ import annotations
 import re
 import unicodedata
 
+from app.core.stopwords import STOPWORDS
+
 #: **Two conventions are in use and both must work.**
 #:
 #: * ``6815-2023`` — sequence-year. What the actual Butuan corpus uses.
@@ -61,50 +63,6 @@ RE_TSQUERY_UNSAFE = re.compile(r"[&|!():*<>\\'\"]")
 
 #: A quoted phrase the user wants matched as a unit.
 RE_QUOTED = re.compile(r'"([^"]{2,80})"')
-
-STOPWORDS = {
-    "a",
-    "an",
-    "the",
-    "is",
-    "are",
-    "was",
-    "were",
-    "of",
-    "for",
-    "to",
-    "in",
-    "on",
-    "at",
-    "by",
-    "and",
-    "or",
-    "what",
-    "how",
-    "much",
-    "many",
-    "does",
-    "do",
-    "did",
-    "can",
-    "i",
-    "me",
-    "my",
-    "we",
-    "you",
-    "it",
-    "this",
-    "that",
-    "there",
-    "please",
-    "about",
-    "with",
-    "from",
-    "which",
-    "who",
-    "when",
-    "where",
-}
 
 
 def fold_accents(text: str) -> str:

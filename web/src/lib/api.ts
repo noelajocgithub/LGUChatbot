@@ -27,31 +27,45 @@ export class ApiError extends Error {
   get isUnauthenticated(): boolean { return this.status === 401 }
 }
 
+/**
+ * The single place a non-2xx response becomes an `ApiError`.
+ *
+ * Every request path goes through it — JSON and multipart alike — so the 409
+ * indexing body is understood wherever it arrives, rather than only on the
+ * routes someone remembered to handle it on.
+ */
+export async function errorFrom(response: Response, fallback: string): Promise<ApiError> {
+  let detail = fallback
+  let indexing: IndexingDetail | undefined
+  try {
+    const body = await response.json()
+    if (typeof body?.detail === 'string') detail = body.detail
+    // The 409 body is an object, not a string: it carries the filename and
+    // live progress the banner needs.
+    else if (body?.detail && typeof body.detail === 'object') {
+      indexing = body.detail as IndexingDetail
+      detail = indexing.detail
+    }
+  } catch { /* non-JSON error body; keep the fallback */ }
+  const error = new ApiError(response.status, detail)
+  error.indexing = indexing
+  return error
+}
+
+/** Read the body, or nothing at all when the server sent 204. */
+export async function readBody<T>(response: Response): Promise<T> {
+  if (response.status === 204) return undefined as T
+  return response.json() as Promise<T>
+}
+
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     ...init,
     credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
   })
-  if (!response.ok) {
-    let detail = response.statusText
-    let indexing: IndexingDetail | undefined
-    try {
-      const body = await response.json()
-      if (typeof body?.detail === 'string') detail = body.detail
-      // The 409 body is an object, not a string: it carries the filename and
-      // live progress the banner needs.
-      else if (body?.detail && typeof body.detail === 'object') {
-        indexing = body.detail as IndexingDetail
-        detail = indexing.detail
-      }
-    } catch { /* non-JSON error body; keep the status text */ }
-    const error = new ApiError(response.status, detail)
-    error.indexing = indexing
-    throw error
-  }
-  if (response.status === 204) return undefined as T
-  return response.json() as Promise<T>
+  if (!response.ok) throw await errorFrom(response, response.statusText)
+  return readBody<T>(response)
 }
 
 export interface Source {

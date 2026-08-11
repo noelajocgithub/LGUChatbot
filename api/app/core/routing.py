@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Literal
 
+from app.core.stopwords import STOPWORDS
 from app.core.temporal import parse_date
 
 Intent = Literal[
@@ -44,45 +45,6 @@ VALID_DOC_TYPES: set[str] = {
     "report",
     "announcement",
     "other",
-}
-
-#: Words carrying no retrieval signal. Kept deliberately small — over-trimming
-#: costs recall, and the vector retriever handles common words fine.
-STOPWORDS = {
-    "a",
-    "an",
-    "the",
-    "is",
-    "are",
-    "was",
-    "were",
-    "of",
-    "for",
-    "to",
-    "in",
-    "on",
-    "at",
-    "by",
-    "and",
-    "or",
-    "what",
-    "how",
-    "much",
-    "many",
-    "does",
-    "do",
-    "did",
-    "can",
-    "i",
-    "me",
-    "my",
-    "we",
-    "you",
-    "it",
-    "this",
-    "that",
-    "there",
-    "please",
 }
 
 

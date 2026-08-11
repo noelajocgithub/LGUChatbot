@@ -15,6 +15,16 @@ class OllamaError(RuntimeError):
     """Raised when Ollama is unreachable or returns an unusable response."""
 
 
+def _get_models(host: str, path: str, timeout: int) -> list[dict[str, Any]]:
+    """The ``models`` array from a GET endpoint, or an OllamaError."""
+    request = urllib.request.Request(f"{host.rstrip('/')}{path}")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read()).get("models", [])
+    except (urllib.error.URLError, OSError, TimeoutError) as exc:
+        raise OllamaError(f"Ollama unreachable at {host}") from exc
+
+
 def _post(host: str, path: str, payload: dict[str, Any], timeout: int) -> dict[str, Any]:
     request = urllib.request.Request(
         f"{host}{path}",
@@ -187,19 +197,17 @@ class OllamaChat:
 
 def list_models(host: str = "http://127.0.0.1:11434", timeout: int = 10) -> list[dict[str, Any]]:
     """`ollama list` equivalent, for the admin models panel."""
-    request = urllib.request.Request(f"{host.rstrip('/')}/api/tags")
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return json.loads(response.read()).get("models", [])
-    except (urllib.error.URLError, OSError, TimeoutError) as exc:
-        raise OllamaError(f"Ollama unreachable at {host}") from exc
+    return _get_models(host, "/api/tags", timeout)
 
 
 def running_models(host: str = "http://127.0.0.1:11434", timeout: int = 10) -> list[dict[str, Any]]:
-    """`ollama ps` equivalent, for the admin live memory panel (§2.6)."""
-    request = urllib.request.Request(f"{host.rstrip('/')}/api/ps")
+    """`ollama ps` equivalent, for the admin live memory panel (§2.6).
+
+    Unreachable is reported as nothing running rather than as an error: the
+    panel showing an empty memory list is the truth when Ollama is down, and
+    ``list_models`` already surfaces the connection failure.
+    """
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return json.loads(response.read()).get("models", [])
-    except (urllib.error.URLError, OSError, TimeoutError):
+        return _get_models(host, "/api/ps", timeout)
+    except OllamaError:
         return []

@@ -25,7 +25,9 @@ from app.adapters.postgres.repositories import ChunkRepo, SectionRepo
 from app.adapters.postgres.vector_retriever import PgVectorRetriever
 from app.core.routing import naive_terms
 from app.services.query_service import QueryService, SectionLoader
+from app.testing.db_builders import add_document
 from app.testing.fakes import DeterministicEmbedding, IdentityReranker, ScriptedChat
+from app.testing.replies import answer_reply, router_reply
 
 GOLDEN_FILE = Path(__file__).resolve().parents[1] / "fixtures" / "golden_queries.yaml"
 
@@ -107,43 +109,15 @@ def embedder() -> DeterministicEmbedding:
 @pytest.fixture
 def golden_corpus(db_session, embedder):
     for entry in GOLDEN_CORPUS:
-        document = db.Document(
-            title=f"Ordinance {entry['ref']}",
-            source_filename=f"{entry['ref']}.json",
-            content_hash=f"golden-{entry['ref']}",
-            mime_type="application/json",
+        add_document(
+            db_session,
+            entry["text"],
+            reference_no=entry["ref"],
             doc_type=entry["doc_type"],
             status=entry["status"],
-            reference_no=entry["ref"],
-            metadata_source="pipeline",
-            raw_text=entry["text"],
-        )
-        db_session.add(document)
-        db_session.flush()
-        section = db.Section(
-            document_id=document.id,
             heading="Section",
-            heading_path="Section",
-            ordinal=0,
-            depth=0,
-            char_start=0,
-            char_end=len(entry["text"]),
-            text=entry["text"],
-        )
-        db_session.add(section)
-        db_session.flush()
-        db_session.add(
-            db.Chunk(
-                document_id=document.id,
-                section_id=section.id,
-                ordinal=0,
-                text=entry["text"],
-                token_count=len(entry["text"].split()),
-                char_start=0,
-                char_end=len(entry["text"]),
-                embedding=embedder.embed_one(entry["text"]),
-                embed_model=embedder.model,
-            )
+            embedding=embedder.embed_one(entry["text"]),
+            embed_model=embedder.model,
         )
 
     dataset = db.CatalogDataset(
@@ -192,29 +166,19 @@ class GoldenRouter:
         self.case = case
 
     def complete(self, system: str, user: str, **kwargs) -> str:
-        import json
-
-        return json.dumps(
-            {
-                "intent": "factual_lookup",
-                "doc_types": [],
-                "as_of_date": str(self.case["as_of"]),
-                "temporal_mode": self.case.get("temporal_mode", "current"),
-                "date_range": {"from": None, "to": None},
-                "needs_documents": True,
-                "needs_catalog": self.case.get("needs_catalog", False),
-                "search_terms": naive_terms(self.case["query"]),
-                "rewritten_query": self.case["query"],
-            }
+        return router_reply(
+            as_of_date=str(self.case["as_of"]),
+            temporal_mode=self.case.get("temporal_mode", "current"),
+            needs_catalog=self.case.get("needs_catalog", False),
+            search_terms=naive_terms(self.case["query"]),
+            rewritten_query=self.case["query"],
         )
 
 
 def build_service(db_session, embedder, case):
-    import json
-
     return QueryService(
         embedding=embedder,
-        chat=ScriptedChat([("Sources:", json.dumps({"claims": []}))], model="golden-chat"),
+        chat=ScriptedChat([("Sources:", answer_reply())], model="golden-chat"),
         router_chat=GoldenRouter(case),
         reranker=IdentityReranker(),
         retrievers=[

@@ -40,27 +40,6 @@ from app.ports.services import ChatPort, EmbeddingPort, RerankerPort
 
 logger = logging.getLogger("lgu_kb.query")
 
-#: A real JSON Schema, passed to Ollama's `format` so generation is constrained
-#: rather than merely requested. See DECISIONS 2026-08-05-09.
-ANSWER_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "claims": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "text": {"type": "string"},
-                    "sources": {"type": "array", "items": {"type": "string"}},
-                },
-                "required": ["text", "sources"],
-            },
-        },
-        "unsupported_note": {"type": "string"},
-    },
-    "required": ["claims"],
-}
-
 #: The human-readable shape, for the prompt. The schema constrains the output;
 #: this shows the model what a *good* answer looks like.
 ANSWER_SHAPE = {
@@ -103,6 +82,12 @@ def build_answer_schema(labels: list[str]) -> dict:
         },
         "required": ["claims"],
     }
+
+
+#: A real JSON Schema, passed to Ollama's `format` so generation is constrained
+#: rather than merely requested, with no citation labels to constrain yet. See
+#: DECISIONS 2026-08-05-09.
+ANSWER_SCHEMA = build_answer_schema([])
 
 
 ANSWER_SYSTEM_PROMPT = """You answer questions about the ordinances, \

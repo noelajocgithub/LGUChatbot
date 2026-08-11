@@ -6,7 +6,7 @@
  * downloads. Only `src/admin.tsx` and its features import this file.
  */
 
-import { ApiError, request, type DocumentStatus } from './api'
+import { errorFrom, readBody, request, type DocumentStatus } from './api'
 
 export interface DocumentRow {
   id: number
@@ -221,22 +221,14 @@ export const adminApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  upload: async (files: File[]): Promise<UploadResult[]> => {
-    // FormData sets its own multipart boundary; setting Content-Type by hand
-    // omits it and the server rejects the body.
-    const form = new FormData()
-    for (const file of files) form.append('files', file)
-    const response = await fetch('/api/admin/documents', {
-      method: 'POST',
-      credentials: 'same-origin',
-      body: form,
-    })
-    if (!response.ok) {
-      const body = await response.json().catch(() => ({}))
-      throw new ApiError(response.status, body?.detail ?? 'Upload failed')
-    }
-    return response.json() as Promise<UploadResult[]>
-  },
+  upload: (files: File[]) =>
+    postForm<UploadResult[]>(
+      '/api/admin/documents',
+      (form) => {
+        for (const file of files) form.append('files', file)
+      },
+      'Upload failed',
+    ),
 
   // -- service catalog (§9.2) ------------------------------------------------ //
 
@@ -276,14 +268,21 @@ export interface CommitPayload {
   replace_existing: boolean
 }
 
-/** Multipart POST. As with `upload`, the boundary must come from FormData. */
-async function postForm<T>(url: string, fill: (form: FormData) => void): Promise<T> {
+/**
+ * Multipart POST.
+ *
+ * Not `request`: FormData sets its own multipart boundary, and the JSON
+ * Content-Type header that `request` adds omits it, which makes the server
+ * reject the body.
+ */
+async function postForm<T>(
+  url: string,
+  fill: (form: FormData) => void,
+  fallbackMessage = 'Request failed',
+): Promise<T> {
   const form = new FormData()
   fill(form)
   const response = await fetch(url, { method: 'POST', credentials: 'same-origin', body: form })
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}))
-    throw new ApiError(response.status, body?.detail ?? 'Request failed')
-  }
-  return response.json() as Promise<T>
+  if (!response.ok) throw await errorFrom(response, fallbackMessage)
+  return readBody<T>(response)
 }

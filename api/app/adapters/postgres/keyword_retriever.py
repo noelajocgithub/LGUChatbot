@@ -19,19 +19,26 @@ from __future__ import annotations
 
 import time
 
-from sqlalchemy import Float, Select, and_, cast, func, literal, or_, select
+from sqlalchemy import Float, cast, func, literal, or_
 from sqlalchemy.orm import Session
 
 from app.adapters.postgres import models as db
-from app.core.query_text import (
-    build_tsquery,
-    detect_reference_numbers,
-    trigram_query,
+from app.adapters.postgres.retrieval_sql import (
+    TRIGRAM_SCORE_SCALE,
+    append_unseen,
+    apply_doc_types,
+    apply_filters,
+    apply_temporal,
+    chunk_candidate,
+    chunk_select,
+    elapsed_ms,
+    empty_result,
+    rows_or_empty,
+    trigram_needle,
+    word_similarity,
 )
-from app.core.temporal import INCLUSIVE_VALIDITY
+from app.core.query_text import build_tsquery, detect_reference_numbers
 from app.ports.retriever import Candidate, RankedList, RetrievalQuery, renumber
-
-LAPSED_STATUSES = ("superseded", "expired", "repealed")
 
 #: Below this many full-text hits, the trigram fallback also runs (§8.1).
 TRIGRAM_THRESHOLD = 5
@@ -42,57 +49,6 @@ TRIGRAM_THRESHOLD = 5
 #: 0.54 by word and only 0.08 by whole string, while an unrelated chunk scores
 #: 0.10 by word. 0.35 sits cleanly between the two.
 TRIGRAM_MIN_SIMILARITY = 0.35
-
-
-def apply_temporal(statement: Select, query: RetrievalQuery) -> Select:
-    """Contract rules 7 and 8, identical in meaning to the vector retriever.
-
-    Shared rather than duplicated: two retrievers disagreeing about what
-    "current" means would be a silent and very confusing bug, and the contract
-    suite runs the same assertions against both.
-    """
-    if query.temporal_mode != "current":
-        return statement
-
-    expiry_ok = or_(
-        db.Document.expiry_date.is_(None),
-        db.Document.expiry_date >= query.as_of
-        if INCLUSIVE_VALIDITY
-        else db.Document.expiry_date > query.as_of,
-    )
-    effective_ok = or_(
-        db.Document.effective_date.is_(None),
-        db.Document.effective_date <= query.as_of
-        if INCLUSIVE_VALIDITY
-        else db.Document.effective_date < query.as_of,
-    )
-    return statement.where(
-        and_(db.Document.status.notin_(LAPSED_STATUSES), expiry_ok, effective_ok)
-    )
-
-
-def apply_filters(statement: Select, query: RetrievalQuery) -> Select:
-    if query.doc_types:
-        statement = statement.where(db.Document.doc_type.in_(query.doc_types))
-    if query.reference_no:
-        statement = statement.where(db.Document.reference_no == query.reference_no)
-    return apply_temporal(statement, query)
-
-
-def build_metadata(chunk, document, section, **extra) -> dict:
-    return {
-        "title": document.title,
-        "reference_no": document.reference_no,
-        "status": document.status,
-        "doc_type": document.doc_type,
-        "effective_date": (
-            document.effective_date.isoformat() if document.effective_date else None
-        ),
-        "effective_date_is_approximate": document.effective_date_is_approximate,
-        "heading_path": section.heading_path,
-        "page": section.page_from,
-        **extra,
-    }
 
 
 class PgKeywordRetriever:
@@ -116,17 +72,12 @@ class PgKeywordRetriever:
 
         tsquery_text = build_tsquery(query.text, terms=query.terms)
         if not tsquery_text or limit <= 0:
-            # Contract rule 6: never an exception.
-            return RankedList(self.name, [], (time.monotonic() - started) * 1000)
+            return empty_result(self.name, started)
 
         candidates = self._full_text(query, tsquery_text, limit)
 
         if len(candidates) < self.trigram_threshold:
-            seen = {c.identity for c in candidates}
-            for candidate in self._trigram(query, limit):
-                if candidate.identity not in seen:
-                    seen.add(candidate.identity)
-                    candidates.append(candidate)
+            append_unseen(candidates, self._trigram(query, limit))
 
         # Contract rule 2: a single non-increasing ordering across both
         # strategies. Trigram scores are deliberately scaled below full-text so
@@ -135,7 +86,7 @@ class PgKeywordRetriever:
         return RankedList(
             retriever=self.name,
             candidates=renumber(candidates[:limit]),
-            took_ms=(time.monotonic() - started) * 1000,
+            took_ms=elapsed_ms(started),
         )
 
     def _full_text(self, query: RetrievalQuery, tsquery_text: str, limit: int) -> list[Candidate]:
@@ -154,15 +105,10 @@ class PgKeywordRetriever:
             func.ts_rank_cd(db.Chunk.fts_simple, simple_query),
         ).label("rank")
 
-        statement = (
-            select(db.Chunk, db.Document, db.Section, rank)
-            .join(db.Document, db.Chunk.document_id == db.Document.id)
-            .join(db.Section, db.Chunk.section_id == db.Section.id)
-            .where(
-                or_(
-                    db.Chunk.fts_en.op("@@")(en_query),
-                    db.Chunk.fts_simple.op("@@")(simple_query),
-                )
+        statement = chunk_select(rank).where(
+            or_(
+                db.Chunk.fts_en.op("@@")(en_query),
+                db.Chunk.fts_simple.op("@@")(simple_query),
             )
         )
         statement = apply_filters(statement, query)
@@ -170,73 +116,34 @@ class PgKeywordRetriever:
         # chunks share a rank, which duplicated boilerplate makes common.
         statement = statement.order_by(rank.desc(), db.Chunk.id).limit(limit)
 
-        try:
-            rows = list(self.session.execute(statement))
-        except Exception:
-            # A malformed tsquery is a bad query, not a server error. Rule 6
-            # says return nothing rather than raise.
-            self.session.rollback()
-            return []
-
         return [
-            Candidate(
-                source_kind="chunk",
-                text=chunk.text,
-                score=float(score),
-                rank=0,
-                chunk_id=chunk.id,
-                document_id=document.id,
-                section_id=section.id,
-                metadata=build_metadata(chunk, document, section, match="fts"),
-            )
-            for chunk, document, section, score in rows
+            chunk_candidate(chunk, document, section, float(score), match="fts")
+            for chunk, document, section, score in rows_or_empty(self.session, statement)
         ]
 
     def _trigram(self, query: RetrievalQuery, limit: int) -> list[Candidate]:
         """Fuzzy fallback for typos and inconsistent spellings (§8.1)."""
-        needle = trigram_query(query.text) or " ".join(query.terms)
-        if not needle.strip():
+        needle = trigram_needle(query)
+        if not needle:
             return []
 
-        # `word_similarity`, not `similarity`: the latter compares trigram sets
-        # of the *whole* strings, so a one-word misspelling against a 400-token
-        # chunk scores near zero however good the match is. `word_similarity`
-        # finds the best-matching word extent inside the text, which is exactly
-        # what a typo fallback needs. Both use the same GIN trgm index.
-        unaccented = func.lgu_unaccent(db.Chunk.text)
-        similarity = func.word_similarity(literal(needle), unaccented).label("sim")
-
-        statement = (
-            select(db.Chunk, db.Document, db.Section, similarity)
-            .join(db.Document, db.Chunk.document_id == db.Document.id)
-            .join(db.Section, db.Chunk.section_id == db.Section.id)
-            .where(similarity > cast(literal(self.trigram_min_similarity), Float))
+        similarity = word_similarity(needle, db.Chunk.text).label("sim")
+        statement = chunk_select(similarity).where(
+            similarity > cast(literal(self.trigram_min_similarity), Float)
         )
         statement = apply_filters(statement, query)
         statement = statement.order_by(similarity.desc(), db.Chunk.id).limit(limit)
 
-        try:
-            rows = list(self.session.execute(statement))
-        except Exception:
-            self.session.rollback()
-            return []
-
         return [
-            Candidate(
-                source_kind="chunk",
-                text=chunk.text,
-                # Scaled below full-text so a fuzzy match never outranks a real
-                # lexeme hit in the merged ordering.
-                score=float(score) * 0.1,
-                rank=0,
-                chunk_id=chunk.id,
-                document_id=document.id,
-                section_id=section.id,
-                metadata=build_metadata(
-                    chunk, document, section, match="trigram", similarity=float(score)
-                ),
+            chunk_candidate(
+                chunk,
+                document,
+                section,
+                float(score) * TRIGRAM_SCORE_SCALE,
+                match="trigram",
+                similarity=float(score),
             )
-            for chunk, document, section, score in rows
+            for chunk, document, section, score in rows_or_empty(self.session, statement)
         ]
 
 
@@ -261,7 +168,7 @@ class PgReferenceRetriever:
             references.insert(0, query.reference_no)
 
         if not references or limit <= 0:
-            return RankedList(self.name, [], (time.monotonic() - started) * 1000)
+            return empty_result(self.name, started)
 
         # Stored reference numbers carry a prefix in some corpora ("ORD-2024-08")
         # and none in others ("6815-2023"), while a user types only the number.
@@ -273,44 +180,28 @@ class PgReferenceRetriever:
             conditions.append(db.Document.reference_no.ilike(f"%-{reference}"))
             conditions.append(db.Document.reference_no.ilike(f"%{reference}"))
 
-        statement = (
-            select(db.Chunk, db.Document, db.Section)
-            .join(db.Document, db.Chunk.document_id == db.Document.id)
-            .join(db.Section, db.Chunk.section_id == db.Section.id)
-            .where(or_(*conditions))
-        )
+        statement = chunk_select().where(or_(*conditions))
         # Temporal and doc_type filters still apply — the contract is the
         # contract, and "show me ordinance X" in current mode should not
         # resurrect a repealed one without the caller asking for it.
-        statement = apply_temporal(statement, query)
-        if query.doc_types:
-            statement = statement.where(db.Document.doc_type.in_(query.doc_types))
+        statement = apply_doc_types(apply_temporal(statement, query), query)
         statement = statement.order_by(db.Chunk.document_id, db.Chunk.ordinal).limit(limit)
 
-        rows = list(self.session.execute(statement))
         candidates = [
-            Candidate(
-                source_kind="chunk",
-                text=chunk.text,
+            chunk_candidate(
+                chunk,
+                document,
+                section,
                 # Descending so rule 2 holds; the first chunk of the named
                 # ordinance is the most useful entry point into it.
-                score=1.0 - (index * 1e-6),
-                rank=0,
-                chunk_id=chunk.id,
-                document_id=document.id,
-                section_id=section.id,
-                metadata=build_metadata(
-                    chunk,
-                    document,
-                    section,
-                    match="reference",
-                    matched_reference=document.reference_no,
-                ),
+                1.0 - (index * 1e-6),
+                match="reference",
+                matched_reference=document.reference_no,
             )
-            for index, (chunk, document, section) in enumerate(rows)
+            for index, (chunk, document, section) in enumerate(self.session.execute(statement))
         ]
         return RankedList(
             retriever=self.name,
             candidates=renumber(candidates),
-            took_ms=(time.monotonic() - started) * 1000,
+            took_ms=elapsed_ms(started),
         )
