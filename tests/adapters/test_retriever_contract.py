@@ -27,6 +27,7 @@ from app.adapters.postgres.keyword_retriever import (
 )
 from app.adapters.postgres.vector_retriever import PgVectorRetriever
 from app.ports.retriever import RetrievalQuery
+from app.testing.db_builders import add_document
 from app.testing.fakes import DeterministicEmbedding
 
 AS_OF = date(2026, 3, 1)
@@ -214,49 +215,20 @@ def seeded_corpus(db_session, embedder):
     """
     created = []
     for index, (ref, doc_type, status, effective, expiry, body) in enumerate(CORPUS_SPEC, 1):
-        document = db.Document(
-            title=f"Ordinance {ref}",
-            source_filename=f"{ref}.json",
-            content_hash=f"hash-{ref}",
-            mime_type="application/json",
-            doc_type=doc_type,
-            status=status,
-            effective_date=effective,
-            expiry_date=expiry,
-            reference_no=ref,
-            metadata_source="pipeline",
-            raw_text=body,
-        )
-        db_session.add(document)
-        db_session.flush()
-
-        section = db.Section(
-            document_id=document.id,
-            heading=f"Section {index}",
-            heading_path=f"Section {index}",
-            ordinal=0,
-            depth=0,
-            char_start=0,
-            char_end=len(body),
-            text=body,
-        )
-        db_session.add(section)
-        db_session.flush()
-
-        db_session.add(
-            db.Chunk(
-                document_id=document.id,
-                section_id=section.id,
-                ordinal=0,
-                text=body,
-                token_count=len(body.split()),
-                char_start=0,
-                char_end=len(body),
+        created.append(
+            add_document(
+                db_session,
+                body,
+                reference_no=ref,
+                doc_type=doc_type,
+                status=status,
+                effective_date=effective,
+                expiry_date=expiry,
+                heading=f"Section {index}",
                 embedding=embedder.embed_one(body),
                 embed_model=embedder.model,
             )
         )
-        created.append(document)
 
     # One catalog dataset alongside the documents, so `catalog` has something to
     # retrieve under the same contract.

@@ -12,11 +12,12 @@ from datetime import date
 
 import pytest
 
-from app.adapters.postgres import models as db
 from app.adapters.postgres.repositories import ChunkRepo, SectionRepo
 from app.adapters.postgres.vector_retriever import PgVectorRetriever
 from app.services.query_service import QueryService, SectionLoader
+from app.testing.db_builders import add_document
 from app.testing.fakes import DeterministicEmbedding, IdentityReranker, ScriptedChat
+from app.testing.replies import answer_reply, router_reply
 
 TODAY = date(2026, 3, 1)
 EMBED_DIM = 64
@@ -41,31 +42,10 @@ CORPUS = [
     ("3623-2010", "superseded", OLD_SANITATION_TEXT, date(2010, 6, 25)),
 ]
 
-ROUTER_REPLY = json.dumps(
-    {
-        "intent": "factual_lookup",
-        "doc_types": [],
-        "as_of_date": "2026-03-01",
-        "temporal_mode": "current",
-        "date_range": {"from": None, "to": None},
-        "needs_documents": True,
-        "needs_catalog": False,
-        "search_terms": ["business", "permit", "fee"],
-        "rewritten_query": "business permit fee",
-    }
-)
+ROUTER_REPLY = router_reply()
 
-ANSWER_REPLY = json.dumps(
-    {
-        "claims": [
-            {
-                "text": "The business permit fee for a new establishment shall be "
-                "five hundred pesos.",
-                "sources": ["S1"],
-            }
-        ],
-        "unsupported_note": None,
-    }
+ANSWER_REPLY = answer_reply(
+    ("The business permit fee for a new establishment shall be five hundred pesos.", ["S1"])
 )
 
 
@@ -77,46 +57,17 @@ def embedder():
 @pytest.fixture
 def corpus(db_session, embedder):
     for ref, status, body, effective in CORPUS:
-        document = db.Document(
-            title=f"Ordinance {ref}",
-            source_filename=f"{ref}.json",
-            content_hash=f"h-{ref}",
-            mime_type="application/json",
-            doc_type="ordinance",
+        add_document(
+            db_session,
+            body,
+            reference_no=ref,
             status=status,
             effective_date=effective,
-            reference_no=ref,
-            metadata_source="pipeline",
-            raw_text=body,
-        )
-        db_session.add(document)
-        db_session.flush()
-        section = db.Section(
-            document_id=document.id,
             heading="Section 12",
             heading_path="CHAPTER I > Section 12",
-            ordinal=0,
-            depth=0,
-            char_start=0,
-            char_end=len(body),
-            text=body,
+            embedding=embedder.embed_one(body),
+            embed_model=embedder.model,
         )
-        db_session.add(section)
-        db_session.flush()
-        db_session.add(
-            db.Chunk(
-                document_id=document.id,
-                section_id=section.id,
-                ordinal=0,
-                text=body,
-                token_count=len(body.split()),
-                char_start=0,
-                char_end=len(body),
-                embedding=embedder.embed_one(body),
-                embed_model=embedder.model,
-            )
-        )
-    db_session.flush()
 
 
 def build_service(db_session, embedder, *, chat=None, router=None, reranker=None):
@@ -182,12 +133,9 @@ class TestTemporalCorrectness:
             [
                 (
                     "You classify questions",
-                    json.dumps(
-                        {
-                            **json.loads(ROUTER_REPLY),
-                            "search_terms": ["sanitary", "permit"],
-                            "rewritten_query": "sanitary permit food establishment",
-                        }
+                    router_reply(
+                        search_terms=["sanitary", "permit"],
+                        rewritten_query="sanitary permit food establishment",
                     ),
                 )
             ]
@@ -204,13 +152,10 @@ class TestTemporalCorrectness:
             [
                 (
                     "You classify questions",
-                    json.dumps(
-                        {
-                            **json.loads(ROUTER_REPLY),
-                            "temporal_mode": "historical",
-                            "search_terms": ["sanitary", "permit"],
-                            "rewritten_query": "sanitary permit annual inspection fee",
-                        }
+                    router_reply(
+                        temporal_mode="historical",
+                        search_terms=["sanitary", "permit"],
+                        rewritten_query="sanitary permit annual inspection fee",
                     ),
                 )
             ]
@@ -256,7 +201,7 @@ class TestOutOfScope:
             [
                 (
                     "You classify questions",
-                    json.dumps({**json.loads(ROUTER_REPLY), "intent": "out_of_scope"}),
+                    router_reply(intent="out_of_scope"),
                 )
             ]
         )
@@ -457,9 +402,7 @@ class TestZeroResultRecovery:
     """
 
     def _router(self, **overrides):
-        return ScriptedChat(
-            [("You classify questions", json.dumps({**json.loads(ROUTER_REPLY), **overrides}))]
-        )
+        return ScriptedChat([("You classify questions", router_reply(**overrides))])
 
     def test_an_over_narrow_doc_type_filter_is_retried_without_it(
         self, db_session, corpus, embedder
@@ -577,12 +520,9 @@ class TestRealFusion:
             [
                 (
                     "You classify questions",
-                    json.dumps(
-                        {
-                            **json.loads(ROUTER_REPLY),
-                            "search_terms": ["6815-2023"],
-                            "rewritten_query": "what does Ordinance No. 6815-2023 say",
-                        }
+                    router_reply(
+                        search_terms=["6815-2023"],
+                        rewritten_query="what does Ordinance No. 6815-2023 say",
                     ),
                 )
             ]
@@ -601,14 +541,11 @@ class TestRealFusion:
             [
                 (
                     "You classify questions",
-                    json.dumps(
-                        {
-                            **json.loads(ROUTER_REPLY),
-                            "search_terms": ["sanitary", "permit"],
-                            "rewritten_query": (
-                                "what does Ordinance No. 7095-2024 say about sanitary permits"
-                            ),
-                        }
+                    router_reply(
+                        search_terms=["sanitary", "permit"],
+                        rewritten_query=(
+                            "what does Ordinance No. 7095-2024 say about sanitary permits"
+                        ),
                     ),
                 )
             ]
@@ -652,12 +589,9 @@ class TestRealFusion:
             [
                 (
                     "You classify questions",
-                    json.dumps(
-                        {
-                            **json.loads(ROUTER_REPLY),
-                            "search_terms": ["sanitary", "permit", "3623-2010"],
-                            "rewritten_query": "sanitary permit Ordinance No. 3623-2010",
-                        }
+                    router_reply(
+                        search_terms=["sanitary", "permit", "3623-2010"],
+                        rewritten_query="sanitary permit Ordinance No. 3623-2010",
                     ),
                 )
             ]
@@ -699,46 +633,16 @@ class TestAnAnswerDrawnFromTheTitleSurvivesTheGuard:
 
     @pytest.fixture
     def titled_corpus(self, db_session, embedder):
-        document = db.Document(
-            title=MEAT_TITLE,
-            source_filename="6815-2023.json",
-            content_hash="h-meat",
-            mime_type="application/json",
-            doc_type="ordinance",
-            status="active",
-            effective_date=date(2023, 2, 3),
+        add_document(
+            db_session,
+            MEAT_BODY,
             reference_no="6815-2023",
-            metadata_source="pipeline",
-            raw_text=MEAT_BODY,
-        )
-        db_session.add(document)
-        db_session.flush()
-        section = db.Section(
-            document_id=document.id,
+            title=MEAT_TITLE,
+            effective_date=date(2023, 2, 3),
             heading="Explanatory Note",
-            heading_path="Explanatory Note",
-            ordinal=0,
-            depth=0,
-            char_start=0,
-            char_end=len(MEAT_BODY),
-            text=MEAT_BODY,
+            embedding=embedder.embed_one(MEAT_BODY),
+            embed_model=embedder.model,
         )
-        db_session.add(section)
-        db_session.flush()
-        db_session.add(
-            db.Chunk(
-                document_id=document.id,
-                section_id=section.id,
-                ordinal=0,
-                text=MEAT_BODY,
-                token_count=len(MEAT_BODY.split()),
-                char_start=0,
-                char_end=len(MEAT_BODY),
-                embedding=embedder.embed_one(MEAT_BODY),
-                embed_model=embedder.model,
-            )
-        )
-        db_session.flush()
 
     def _service(self, db_session, embedder, claim_text):
         chat = ScriptedChat(
@@ -749,12 +653,9 @@ class TestAnAnswerDrawnFromTheTitleSurvivesTheGuard:
             [
                 (
                     "You classify questions",
-                    json.dumps(
-                        {
-                            **json.loads(ROUTER_REPLY),
-                            "search_terms": ["meat", "inspection", "code"],
-                            "rewritten_query": "meat inspection code",
-                        }
+                    router_reply(
+                        search_terms=["meat", "inspection", "code"],
+                        rewritten_query="meat inspection code",
                     ),
                 )
             ]

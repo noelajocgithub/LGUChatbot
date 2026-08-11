@@ -20,12 +20,21 @@ import time
 from dataclasses import replace
 from typing import Any
 
-from sqlalchemy import Float, Select, and_, func, literal, or_, select
+from sqlalchemy import Float, Select, and_, func, select
 from sqlalchemy.orm import Session
 
 from app.adapters.postgres import models as db
-from app.core.query_text import build_tsquery, trigram_query
-from app.core.temporal import INCLUSIVE_VALIDITY
+from app.adapters.postgres.retrieval_sql import (
+    TRIGRAM_SCORE_SCALE,
+    append_unseen,
+    elapsed_ms,
+    empty_result,
+    rows_or_empty,
+    trigram_needle,
+    within_validity,
+    word_similarity,
+)
+from app.core.query_text import build_tsquery
 from app.ports.retriever import Candidate, RankedList, RetrievalQuery, renumber
 
 #: §12 default. Catalog results are shown as cards, and five is as many as a
@@ -68,24 +77,15 @@ class PgCatalogRetriever:
         """
         statement = statement.where(db.CatalogDataset.active.is_(True))
 
-        if query.temporal_mode == "any":
-            return statement
+        if query.temporal_mode != "current":
+            return statement  # historical and any: the caller wants lapsed rows too
 
-        until_ok = or_(
-            db.CatalogRow.valid_until.is_(None),
-            db.CatalogRow.valid_until >= query.as_of
-            if INCLUSIVE_VALIDITY
-            else db.CatalogRow.valid_until > query.as_of,
+        return statement.where(
+            and_(
+                db.CatalogRow.active.is_(True),
+                within_validity(db.CatalogRow.valid_from, db.CatalogRow.valid_until, query.as_of),
+            )
         )
-        from_ok = or_(
-            db.CatalogRow.valid_from.is_(None),
-            db.CatalogRow.valid_from <= query.as_of
-            if INCLUSIVE_VALIDITY
-            else db.CatalogRow.valid_from < query.as_of,
-        )
-        if query.temporal_mode == "current":
-            return statement.where(and_(db.CatalogRow.active.is_(True), until_ok, from_ok))
-        return statement  # historical: the caller wants lapsed rows too
 
     def _matches_doc_types(self, query: RetrievalQuery) -> bool:
         """A catalog row is a ``service`` in §3's doc_type vocabulary.
@@ -138,7 +138,7 @@ class PgCatalogRetriever:
 
         tsquery_text = build_tsquery(query.text, terms=query.terms)
         if not tsquery_text or limit <= 0 or not self._matches_doc_types(query):
-            return RankedList(self.name, [], (time.monotonic() - started) * 1000)
+            return empty_result(self.name, started)
 
         candidates = self._full_text(query, tsquery_text, limit)
 
@@ -165,17 +165,13 @@ class PgCatalogRetriever:
             query = unfiltered
 
         if len(candidates) < self.trigram_threshold:
-            seen = {c.identity for c in candidates}
-            for candidate in self._trigram(query, limit):
-                if candidate.identity not in seen:
-                    seen.add(candidate.identity)
-                    candidates.append(candidate)
+            append_unseen(candidates, self._trigram(query, limit))
 
         candidates.sort(key=lambda c: (-c.score, c.catalog_row_id or 0))
         return RankedList(
             retriever=self.name,
             candidates=renumber(candidates[:limit]),
-            took_ms=(time.monotonic() - started) * 1000,
+            took_ms=elapsed_ms(started),
         )
 
     def _base(self) -> Select:
@@ -191,39 +187,27 @@ class PgCatalogRetriever:
         statement = self._apply_predicates(self._apply_scope(statement, query), query)
         statement = statement.order_by(rank.desc(), db.CatalogRow.id).limit(limit)
 
-        try:
-            rows = list(self.session.execute(statement))
-        except Exception:
-            self.session.rollback()
-            return []
         return [
             self._to_candidate(row, dataset, float(score), match="fts")
-            for row, dataset, score in rows
+            for row, dataset, score in rows_or_empty(self.session, statement)
         ]
 
     def _trigram(self, query: RetrievalQuery, limit: int) -> list[Candidate]:
-        needle = trigram_query(query.text) or " ".join(query.terms)
-        if not needle.strip():
+        needle = trigram_needle(query)
+        if not needle:
             return []
 
-        similarity = func.word_similarity(
-            literal(needle), func.lgu_unaccent(db.CatalogRow.search_text)
-        ).label("sim")
+        similarity = word_similarity(needle, db.CatalogRow.search_text).label("sim")
         statement = (
             self._base().add_columns(similarity).where(similarity > self.trigram_min_similarity)
         )
         statement = self._apply_predicates(self._apply_scope(statement, query), query)
         statement = statement.order_by(similarity.desc(), db.CatalogRow.id).limit(limit)
 
-        try:
-            rows = list(self.session.execute(statement))
-        except Exception:
-            self.session.rollback()
-            return []
         return [
             # Scaled below full-text so a fuzzy match never outranks an exact one.
-            self._to_candidate(row, dataset, float(score) * 0.1, match="trigram")
-            for row, dataset, score in rows
+            self._to_candidate(row, dataset, float(score) * TRIGRAM_SCORE_SCALE, match="trigram")
+            for row, dataset, score in rows_or_empty(self.session, statement)
         ]
 
     def _to_candidate(self, row, dataset, score: float, *, match: str) -> Candidate:

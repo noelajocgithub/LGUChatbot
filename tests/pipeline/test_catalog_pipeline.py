@@ -17,7 +17,9 @@ from app.adapters.postgres.keyword_retriever import PgKeywordRetriever
 from app.adapters.postgres.repositories import ChunkRepo, SectionRepo
 from app.adapters.postgres.vector_retriever import PgVectorRetriever
 from app.services.query_service import QueryService, SectionLoader
+from app.testing.db_builders import add_document
 from app.testing.fakes import DeterministicEmbedding, IdentityReranker, ScriptedChat
+from app.testing.replies import router_reply as base_router_reply
 
 TODAY = date(2026, 3, 1)
 
@@ -49,18 +51,13 @@ SERVICES = [
 
 
 def router_reply(**overrides) -> str:
-    return json.dumps(
-        {
+    """The shared router reply, defaulted to the service-inquiry branch."""
+    return base_router_reply(
+        **{
             "intent": "service_inquiry",
-            "doc_types": [],
-            "as_of_date": "2026-03-01",
-            "temporal_mode": "current",
-            "date_range": {"from": None, "to": None},
-            "needs_documents": True,
             "needs_catalog": True,
             "catalog_filters": {},
             "search_terms": ["business", "permit"],
-            "rewritten_query": "business permit fee",
             **overrides,
         }
     )
@@ -73,43 +70,13 @@ def embedder():
 
 @pytest.fixture
 def seeded(db_session, embedder):
-    document = db.Document(
-        title="Ordinance 6815-2023",
-        source_filename="a.json",
-        content_hash="cat-1",
-        mime_type="application/json",
-        doc_type="ordinance",
-        status="active",
+    add_document(
+        db_session,
+        DOC_TEXT,
         reference_no="6815-2023",
-        metadata_source="pipeline",
-        raw_text=DOC_TEXT,
-    )
-    db_session.add(document)
-    db_session.flush()
-    section = db.Section(
-        document_id=document.id,
         heading="Section 12",
-        heading_path="Section 12",
-        ordinal=0,
-        depth=0,
-        char_start=0,
-        char_end=len(DOC_TEXT),
-        text=DOC_TEXT,
-    )
-    db_session.add(section)
-    db_session.flush()
-    db_session.add(
-        db.Chunk(
-            document_id=document.id,
-            section_id=section.id,
-            ordinal=0,
-            text=DOC_TEXT,
-            token_count=len(DOC_TEXT.split()),
-            char_start=0,
-            char_end=len(DOC_TEXT),
-            embedding=embedder.embed_one(DOC_TEXT),
-            embed_model=embedder.model,
-        )
+        embedding=embedder.embed_one(DOC_TEXT),
+        embed_model=embedder.model,
     )
 
     dataset = db.CatalogDataset(

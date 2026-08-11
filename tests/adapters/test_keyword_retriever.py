@@ -11,9 +11,9 @@ from datetime import date
 
 import pytest
 
-from app.adapters.postgres import models as db
 from app.adapters.postgres.keyword_retriever import PgKeywordRetriever, PgReferenceRetriever
 from app.ports.retriever import RetrievalQuery
+from app.testing.db_builders import add_document
 
 AS_OF = date(2026, 3, 1)
 
@@ -48,44 +48,7 @@ DOCS = [
 @pytest.fixture
 def corpus(db_session):
     for ref, doc_type, body in DOCS:
-        document = db.Document(
-            title=f"Ordinance {ref}",
-            source_filename=f"{ref}.json",
-            content_hash=f"kw-{ref}",
-            mime_type="application/json",
-            doc_type=doc_type,
-            status="active",
-            reference_no=ref,
-            metadata_source="pipeline",
-            raw_text=body,
-        )
-        db_session.add(document)
-        db_session.flush()
-        section = db.Section(
-            document_id=document.id,
-            heading="Section 1",
-            heading_path="Section 1",
-            ordinal=0,
-            depth=0,
-            char_start=0,
-            char_end=len(body),
-            text=body,
-        )
-        db_session.add(section)
-        db_session.flush()
-        db_session.add(
-            db.Chunk(
-                document_id=document.id,
-                section_id=section.id,
-                ordinal=0,
-                text=body,
-                token_count=len(body.split()),
-                char_start=0,
-                char_end=len(body),
-                embed_model="test",
-            )
-        )
-    db_session.flush()
+        add_document(db_session, body, reference_no=ref, doc_type=doc_type)
 
 
 def query(text: str, **kwargs) -> RetrievalQuery:
@@ -246,46 +209,12 @@ class TestReferencePrefixTolerance:
 
     @pytest.fixture
     def prefixed(self, db_session):
-        body = "Section 1. This ordinance concerns market stall rentals."
-        document = db.Document(
-            title="Prefixed ordinance",
-            source_filename="p.json",
-            content_hash="prefixed-1",
-            mime_type="application/json",
-            doc_type="ordinance",
-            status="active",
+        return add_document(
+            db_session,
+            "Section 1. This ordinance concerns market stall rentals.",
             reference_no="ORD-2024-08",
-            metadata_source="pipeline",
-            raw_text=body,
+            title="Prefixed ordinance",
         )
-        db_session.add(document)
-        db_session.flush()
-        section = db.Section(
-            document_id=document.id,
-            heading="S1",
-            heading_path="S1",
-            ordinal=0,
-            depth=0,
-            char_start=0,
-            char_end=len(body),
-            text=body,
-        )
-        db_session.add(section)
-        db_session.flush()
-        db_session.add(
-            db.Chunk(
-                document_id=document.id,
-                section_id=section.id,
-                ordinal=0,
-                text=body,
-                token_count=9,
-                char_start=0,
-                char_end=len(body),
-                embed_model="test",
-            )
-        )
-        db_session.flush()
-        return document
 
     def test_a_bare_number_finds_a_prefixed_reference(self, db_session, prefixed):
         result = PgReferenceRetriever(db_session).retrieve(

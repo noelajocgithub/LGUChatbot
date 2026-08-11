@@ -23,25 +23,12 @@ from app.services.ingest_service import IngestLock, IngestService
 from app.services.metadata_service import MetadataService
 from app.services.query_service import QueryService, SectionLoader
 from app.testing.fakes import DeterministicEmbedding, FixedClock, IdentityReranker, ScriptedChat
+from app.testing.replies import answer_reply, router_reply
 
 TODAY = date(2026, 3, 1)
 
-ROUTER_REPLY = json.dumps(
-    {
-        "intent": "factual_lookup",
-        "doc_types": [],
-        "as_of_date": "2026-03-01",
-        "temporal_mode": "current",
-        "date_range": {"from": None, "to": None},
-        "needs_documents": True,
-        "needs_catalog": False,
-        "search_terms": ["business", "permit"],
-        "rewritten_query": "business permit fee",
-    }
-)
-ANSWER_REPLY = json.dumps(
-    {"claims": [{"text": "The business permit fee is five hundred pesos.", "sources": ["S1"]}]}
-)
+ROUTER_REPLY = router_reply(search_terms=["business", "permit"])
+ANSWER_REPLY = answer_reply(("The business permit fee is five hundred pesos.", ["S1"]))
 EXTRACTION_REPLY = json.dumps(
     {
         "doc_type": "ordinance",

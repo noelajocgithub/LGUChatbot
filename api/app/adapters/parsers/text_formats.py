@@ -200,6 +200,22 @@ def render_markdown_table(header: list[str], rows: list[list[str]]) -> str:
     return "\n".join(lines)
 
 
+def table_blocks(header: list[str], body: list[list[str]]) -> list[Block]:
+    """Split tabular rows into blocks, repeating the header on each.
+
+    Shared by CSV and XLSX: both render the same Markdown table, and a reader
+    that saw two different block sizes would get different chunk boundaries for
+    the same data depending only on which format it arrived in.
+    """
+    return [
+        Block(
+            kind="table",
+            text=render_markdown_table(header, body[start : start + CSV_ROWS_PER_BLOCK]),
+        )
+        for start in range(0, len(body), CSV_ROWS_PER_BLOCK)
+    ]
+
+
 class CsvParser:
     """Phase 1 prose path. Phase 3 re-imports the same file as a dataset."""
 
@@ -226,14 +242,7 @@ class CsvParser:
             )
 
         header, body = rows[0], rows[1:]
-        blocks = [Block(kind="heading", text=p.stem, depth=1)]
-        for start in range(0, len(body), CSV_ROWS_PER_BLOCK):
-            blocks.append(
-                Block(
-                    kind="table",
-                    text=render_markdown_table(header, body[start : start + CSV_ROWS_PER_BLOCK]),
-                )
-            )
+        blocks = [Block(kind="heading", text=p.stem, depth=1), *table_blocks(header, body)]
 
         return ParsedDocument(
             title=p.stem,
@@ -290,15 +299,7 @@ class XlsxParser:
             blocks.append(Block(kind="heading", text=sheet.title, depth=1))
             header, body = rows[0], rows[1:]
             total_rows += len(body)
-            for start in range(0, len(body), CSV_ROWS_PER_BLOCK):
-                blocks.append(
-                    Block(
-                        kind="table",
-                        text=render_markdown_table(
-                            header, body[start : start + CSV_ROWS_PER_BLOCK]
-                        ),
-                    )
-                )
+            blocks.extend(table_blocks(header, body))
 
         workbook.close()
         return ParsedDocument(
