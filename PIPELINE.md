@@ -29,32 +29,37 @@ service catalogue ────────────────────�
 |---|---|---|---|
 | Embeddings | `bge-m3` | **Ollama, local** | 1024-dim, multilingual — chosen for the Filipino and Bisaya passages |
 | Reranking | `BAAI/bge-reranker-v2-m3` | **local, in-process, MPS** | 568M cross-encoder, fp16 |
-| Routing | `rekaai/reka-flash-3` | OpenRouter | ⚠️ **currently failing — see the warning below** |
+| Routing | `deepseek/deepseek-v4-flash-0731` | OpenRouter | Same model as answering — see the note below |
 | Answering | `deepseek/deepseek-v4-flash-0731` | OpenRouter | 1M context, structured outputs |
 
 Nothing else is a model. Fusion, temporal filtering, chunking, deduplication and
 the citation guard are all deterministic code.
 
-> ### ⚠️ The router is currently broken
+> ### Note: not every model can take the router role
 >
-> `system_config.router_model` is set to `rekaai/reka-flash-3`, and every call to
-> it fails:
+> The router briefly ran on `rekaai/reka-flash-3` and failed on every call:
 >
 > ```
 > HTTP 400: "Reasoning is mandatory for this endpoint and cannot be disabled."
 > ```
 >
 > The OpenRouter adapter sends `reasoning: {"enabled": false}` on every request —
-> the change that made DeepSeek 3× faster (`SPEEDUP.md` §2). Reka Flash 3 is a
-> reasoning-only endpoint and rejects it.
+> the change that made generation 3× faster and, more importantly, deterministic
+> (`SPEEDUP.md` §2). Reka Flash 3 is a reasoning-only endpoint and rejects it.
 >
-> **The app still answers**, because the router falls back to a deterministic
-> heuristic, but routing is degraded: intent, temporal mode and catalogue
-> selection are all being guessed rather than classified. Every recent trace
-> carries `router fallback fired`.
+> The app kept answering throughout, because the router falls back to a
+> deterministic heuristic, but routing was degraded: intent, temporal mode and
+> catalogue selection were guessed rather than classified, and every trace
+> carried `router fallback fired`.
 >
-> Fix is either switching the router role back to a model that permits disabling
-> reasoning, or making the `reasoning` parameter per-model rather than global.
+> **Resolved** by moving the router role back to `deepseek-v4-flash-0731`, which
+> permits disabling reasoning. Verified: 2.39s, no fallback, correct intent.
+>
+> The general lesson, if you change the router in the admin **Models** tab:
+> a reasoning-only model will not work until the `reasoning` parameter is made
+> per-model rather than global. The failure is loud (400 on every call) and the
+> fallback keeps the app answering, so watch for `router fallback fired` in the
+> trace rather than for an outage.
 
 ---
 
@@ -126,8 +131,9 @@ Two fields are not left to the model:
 * **The as-of date** comes from the caller's clock, never from the model.
 
 If the model fails or returns unusable output, a deterministic heuristic takes
-over and the trace records `router fallback fired`. That is what is happening on
-every query right now — see the warning above.
+over and the trace records `router fallback fired`. Worth watching for: the app
+keeps answering, so a degraded router looks like nothing at all until you read
+the trace or the query log.
 
 ---
 

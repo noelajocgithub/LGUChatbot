@@ -1,8 +1,10 @@
 # LGU Knowledge Base (`lgu-kb`)
 
 Local, offline retrieval over City of Butuan ordinances. Single municipality, no
-tenancy, no cloud services, no Docker. See `BUILD_SPEC-3.md` for the full plan,
-`DECISIONS.md` for every resolved ambiguity, and `TESTING.md` for the test tiers.
+tenancy, no cloud services, no Docker. See `SYSTEM.md` for how the system is
+put together and what happens on upload, `PIPELINE.md` for how a question becomes
+a cited answer, `DECISIONS.md` for every resolved ambiguity, and `TESTING.md`
+for the test tiers.
 
 > **Status: all three phases built, pending GATE sign-off.** Vector, keyword and
 > exact-reference retrieval fuse through weighted RRF, then cross-encoder rerank
